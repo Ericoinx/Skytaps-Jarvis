@@ -1,0 +1,22 @@
+Skytaps uses the following open-source components under the Apache License 2.0.
+See Apache-2.0.txt in this directory for the license terms.
+
+AndroidX and Jetpack Compose
+https://developer.android.com/jetpack/androidx
+
+Kotlin and kotlinx.coroutines
+https://github.com/JetBrains/kotlin
+https://github.com/Kotlin/kotlinx.coroutines
+
+OkHttp and Okio
+https://github.com/square/okhttp
+https://github.com/square/okio
+
+Vosk speech recognition
+https://github.com/alphacep/vosk-api
+
+Vosk English model, downloaded separately when requested
+https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
+
+Java Native Access (JNA), used under the Apache License 2.0 option
+https://github.com/java-native-access/jna

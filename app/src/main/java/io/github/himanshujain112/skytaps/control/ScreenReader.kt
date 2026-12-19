@@ -1,0 +1,64 @@
+package io.github.himanshujain112.skytaps.control
+
+import android.app.KeyguardManager
+import android.graphics.Rect
+import android.view.accessibility.AccessibilityNodeInfo
+import io.github.himanshujain112.skytaps.chat.UserNotice
+
+internal class LiveScreen(val view: Screen, val controls: List<AccessibilityNodeInfo>)
+
+private val restricted = setOf(
+    "com.android.systemui", "com.android.permissioncontroller", "com.google.android.permissioncontroller",
+    "com.android.packageinstaller", "com.google.android.packageinstaller", "com.android.settings",
+    "com.android.vending.billing", "com.android.systemui.accessibility"
+)
+
+internal fun PhoneService.readScreen(): LiveScreen {
+    if (getSystemService(KeyguardManager::class.java).isKeyguardLocked)
+        throw UserNotice("Unlock the phone first.")
+    val root = rootInActiveWindow ?: throw UserNotice("No active app. Open an app and try again.")
+    val app = root.packageName?.toString() ?: throw UserNotice("App unavailable.")
+    if (app == packageName || app in restricted) throw UserNotice("Controls are paused on this protected screen.")
+    val controls = mutableListOf<AccessibilityNodeInfo>()
+    val items = mutableListOf<Item>()
+    var count = 0
+    // Visit the complete exposed window before releasing any labels to the planner.
+    // Fail closed on password fields, deep recursion or unusually large trees.
+    fun visit(node: AccessibilityNodeInfo, depth: Int): String {
+        if (++count > 1200 || depth > 48) throw UserNotice("This screen is too complex. Try a simpler view.")
+        if (node.isPassword) throw UserNotice("Private field detected. Continue by hand.")
+        val active = node.isVisibleToUser && node.isEnabled
+        val tap = active && node.isClickable
+        val edit = active && node.isEditable
+        val scroll = active && node.isScrollable
+        var label = if (node.isVisibleToUser) {
+            (node.contentDescription ?: node.hintText ?: if (!node.isEditable) node.text else null)
+                ?.toString()?.trim()?.take(100).orEmpty()
+        } else ""
+        if (node.isEditable && label.isBlank()) label = "Text field"
+        val ownLabel = label.isNotBlank()
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val childLabel = visit(child, depth + 1)
+            if (label.isBlank() && !scroll) label = childLabel
+        }
+        if (items.size < 90 && node.isVisibleToUser && (tap || edit || scroll || ownLabel)) {
+            val rect = Rect().also(node::getBoundsInScreen)
+            @Suppress("DEPRECATION") // isChecked is available back to API 28.
+            val state = when {
+                node.isCheckable -> if (node.isChecked) "checked" else "unchecked"
+                node.isSelected -> "selected"
+                node.isFocused -> "focused"
+                else -> ""
+            }
+            val id = node.viewIdResourceName.orEmpty()
+            val fieldValue = if (edit) node.text?.toString() else null
+            items.add(Item(label, tap, edit, scroll, rect.flattenToString(), id, state, fieldValue))
+            controls.add(node)
+        }
+        return label
+    }
+    visit(root, 0)
+    if (items.isEmpty()) throw UserNotice("No readable controls in this app.")
+    return LiveScreen(Screen(app, root.windowId, items), controls)
+}

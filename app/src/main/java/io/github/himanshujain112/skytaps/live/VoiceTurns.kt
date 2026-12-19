@@ -1,0 +1,25 @@
+package io.github.himanshujain112.skytaps.live
+
+/** Only final utterances can start tasks. Stop and cancel remain available during a task. */
+internal class VoiceTurns {
+    sealed interface Event {
+        data class Preview(val text: String) : Event
+        data class Command(val text: String) : Event
+        data object End : Event
+        data object Cancel : Event
+        data object Ignore : Event
+    }
+
+    fun accept(raw: String, final: Boolean): Event {
+        val text = raw.trim()
+        val normalized = text.lowercase().trimEnd('.', '!', '?', ',')
+        if (normalized == "stop listening" || normalized == "end session") return Event.End
+        if (!final) return Event.Preview(text.take(120))
+        if (text.isBlank() || text.length > 600) return Event.Ignore
+        return when (normalized) {
+            "stop", "stop everything", "stop skytaps" -> Event.End
+            "cancel", "cancel task", "cancel that" -> Event.Cancel
+            else -> Event.Command(text)
+        }
+    }
+}

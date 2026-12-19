@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Skytaps</string>
+    <string name="live_badge">●  Live</string>
+    <string name="service_description">Use spoken or typed commands to read controls, navigate, tap and type in other apps. When using ChatGPT or Gemini, Skytaps shares the request and visible labels with the chosen provider. Stop from the floating controls.</string>
+</resources>

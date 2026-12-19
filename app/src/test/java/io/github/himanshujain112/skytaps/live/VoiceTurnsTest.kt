@@ -1,0 +1,25 @@
+package io.github.himanshujain112.skytaps.live
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class VoiceTurnsTest {
+    private val turns = VoiceTurns()
+
+    @Test fun partialSpeechCannotStartAnAction() {
+        assertTrue(turns.accept("tap Alarm", false) is VoiceTurns.Event.Preview)
+        assertEquals(VoiceTurns.Event.Command("tap Alarm"), turns.accept("tap Alarm", true))
+    }
+
+    @Test fun exitAndInterruptionRemainDistinct() {
+        assertSame(VoiceTurns.Event.End, turns.accept("Stop listening.", false))
+        assertSame(VoiceTurns.Event.End, turns.accept("STOP!", true))
+        assertSame(VoiceTurns.Event.Cancel, turns.accept("Cancel that", true))
+        assertTrue(turns.accept("Stopwatch", true) is VoiceTurns.Event.Command)
+    }
+
+    @Test fun emptyOrOverlongTranscriptsDoNothing() {
+        assertSame(VoiceTurns.Event.Ignore, turns.accept("  ", true))
+        assertSame(VoiceTurns.Event.Ignore, turns.accept("x".repeat(601), true))
+    }
+}
