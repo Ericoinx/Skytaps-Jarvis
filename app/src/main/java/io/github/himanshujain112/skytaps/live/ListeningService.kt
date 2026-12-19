@@ -10,7 +10,6 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
-import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.widget.Toast
@@ -61,7 +60,7 @@ class ListeningService : Service() {
         val phone = PhoneService.current.value
         val provider = app.planner.selected.value
         val cloud = provider.liveCloud
-        val images = app.planner.images.value && Build.VERSION.SDK_INT >= 30
+        val images = app.planner.images.value
         try {
             check(phone != null && getSystemService(PowerManager::class.java).isInteractive &&
                 !getSystemService(KeyguardManager::class.java).isKeyguardLocked)
@@ -81,7 +80,7 @@ class ListeningService : Service() {
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setOngoing(true)
                 .addAction(R.drawable.ic_stop, "Stop listening", stop).build()
             ServiceCompat.startForeground(this, 31, notice,
-                if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } catch (_: RuntimeException) {
             Toast.makeText(this, "Check microphone and Accessibility access, then try again.", Toast.LENGTH_LONG).show()
             stopSelf()

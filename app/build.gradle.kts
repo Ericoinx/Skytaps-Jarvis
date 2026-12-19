@@ -11,7 +11,7 @@ android {
 
     defaultConfig {
         applicationId = "io.github.himanshujain112.skytaps"
-        minSdk = 28
+        minSdk = 30
         targetSdk = 37
         versionCode = providers.gradleProperty("versionCode").orNull?.toInt() ?: 1
         versionName = providers.gradleProperty("versionName").orNull ?: "0.1.0"

@@ -4,7 +4,6 @@ import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
 import android.os.Build
 import android.view.Display
-import androidx.annotation.RequiresApi
 import androidx.core.graphics.scale
 import io.github.himanshujain112.skytaps.chat.UserNotice
 import kotlinx.coroutines.*
@@ -17,7 +16,6 @@ import kotlin.math.roundToInt
 
 /** Optional, in-memory images. Nothing is captured until an explicitly enabled voice session connects. */
 internal fun PhoneService.frames(): Flow<String> = flow {
-    if (Build.VERSION.SDK_INT < 30) return@flow
     var last: String? = null
     while (currentCoroutineContext().isActive) {
         val jpeg = withContext(Dispatchers.Main.immediate) {
@@ -42,7 +40,6 @@ internal fun PhoneService.frames(): Flow<String> = flow {
     }
 }
 
-@RequiresApi(30)
 private suspend fun PhoneService.capture(window: Int): AccessibilityService.ScreenshotResult? =
     suspendCancellableCoroutine { continuation ->
         val listener = object : AccessibilityService.TakeScreenshotCallback {
@@ -55,7 +52,6 @@ private suspend fun PhoneService.capture(window: Int): AccessibilityService.Scre
         else takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, listener)
     }
 
-@RequiresApi(30)
 private fun AccessibilityService.ScreenshotResult.encode(): String? {
     val hardware = Bitmap.wrapHardwareBuffer(hardwareBuffer, colorSpace) ?: return null
     try {

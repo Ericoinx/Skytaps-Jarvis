@@ -8,12 +8,15 @@
 **Nimbus** sits at the screen edge, shows short replies and steps aside for actions. Tap the cloud for **Stop**. Speak back while a live model is talking to change direction.
 
 <p align="center">
-  <img src="docs/images/home.png" width="30%" alt="Skytaps home with Nimbus, microphone controls and active permissions">
-  <img src="docs/images/live.png" width="30%" alt="Nimbus confirms that it opened Clock in a text bubble">
-  <img src="docs/images/settings.png" width="30%" alt="Choosing between GPT Realtime and GPT-Live in OpenAI settings">
+  <img src="docs/images/home.png" width="23%" alt="Skytaps Home with Nimbus and ChatGPT Skydive selected">
+  <img src="docs/images/setup.png" width="23%" alt="Setup with ChatGPT Skydive, Gemini Live, GPT Realtime and Local controls">
+  <img src="docs/images/live.png" width="23%" alt="Nimbus confirms that it opened Clock">
+  <img src="docs/images/settings.png" width="23%" alt="Settings with ChatGPT sign-in, Android permissions and automatic update checks">
 </p>
 
-Skytaps is written in Kotlin with Jetpack Compose and Material 3. It runs on Android 9 and newer without root access or a desktop companion. Local commands work without an account.
+*Preview of the upcoming interface. The public build still uses the previous controls and does not yet include ChatGPT Skydive.*
+
+**Requires Android 11 (API 30) or newer.** Skytaps uses Kotlin, Jetpack Compose and Material 3. It runs without root or a desktop companion. Local controls work without an account.
 
 ## Try a live session
 
@@ -51,7 +54,7 @@ Model availability varies by account. Checking a key does not guarantee live ses
 
 - **Live listening** processes nearby speech continuously after you start it. Speech can trigger actions without a wake word. Audio goes to OpenAI or Google in their API modes. In Local and ChatGPT modes live audio stays on the phone. Single-command dictation uses Android’s recognizer, which may process audio online.
 - **Screen access** uses accessibility nodes. Connected tasks can share your request, app package, visible labels, control states and recent steps. Labels may include private messages. Skytaps does not upload an inventory of installed apps. Games and custom views can expose few usable controls.
-- **Share screen images** starts off. With GPT Realtime or Gemini Live active, enable it under **Settings** on Android 11 or newer. During live sessions, changing images can go to the selected provider at up to one per second. Android 14 and newer capture the active window. Older supported versions capture the display and may include notifications and other apps. Images can contain private data and increase cost. Stop before opening sensitive screens.
+- **Share screen images** starts off. With GPT Realtime or Gemini Live active, enable it under **Settings**. During live sessions, changing images can go to the selected provider at up to one per second. Android 14 and newer capture the active window. Older supported versions capture the display and may include notifications and other apps. Images can contain private data and increase cost. Stop before opening sensitive screens.
 - **Action review** uses target labels, control metadata, surrounding text and model risk signals. Routine actions run automatically. When Nimbus flags a consequential action such as sending, deleting or paying, tap the cloud to review it. Only an explicit tap on **Allow** confirms it. Credential and system permission prompts are blocked when detected. These checks are heuristic, particularly on localized or unlabeled screens. Avoid using automation for sensitive accounts or financial transactions.
 - **Taking over** by clicking, scrolling or editing can cancel pending work. A changed window or control invalidates a pending step. Recognition and interruption can be imperfect. Use the notification or tap Nimbus for immediate manual control.
 - **Stopping** cancels pending work. It cannot undo an action that already ran. Locking the phone, returning to Skytaps or losing the accessibility service stops the live session. Each task has a limit of eight steps and three minutes. Stop the session explicitly after a task.

@@ -21,7 +21,6 @@ import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.ui.platform.LocalUriHandler
 import io.github.himanshujain112.skytaps.Provider
 import io.github.himanshujain112.skytaps.OpenAiVoice
-import android.os.Build
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.himanshujain112.skytaps.R
@@ -235,7 +234,7 @@ fun ConnectionCard(connection: Connection) {
                 if (openAI && connection.voice == OpenAiVoice.LIVE)
                     Text("GPT-Live uses a separate Responses model for phone actions. Both can incur charges.",
                         color = Subtle, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
-                if (selected && Build.VERSION.SDK_INT >= 30 && (!openAI || connection.voice == OpenAiVoice.REALTIME)) {
+                if (selected && (!openAI || connection.voice == OpenAiVoice.REALTIME)) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                         Text("Share screen images", Modifier.weight(1f), fontWeight = FontWeight.Medium)
                         Switch(connection.images, onCheckedChange = connection.shareImages)
