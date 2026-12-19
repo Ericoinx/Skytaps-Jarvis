@@ -3,7 +3,9 @@
 [![Android checks](https://github.com/himanshujain112/skytaps/actions/workflows/android.yml/badge.svg?branch=main)](https://github.com/himanshujain112/skytaps/actions/workflows/android.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-5544DC)](LICENSE)
 
-Control your Android phone by voice or text. **Nimbus** sits at the screen edge, shows short replies and steps aside for actions. Tap the cloud for **Stop**. Speak back while a live model is talking to change direction.
+**Skytaps is an open-source Skydive alternative for Android with Gemini Live support.** Use your voice or type a request to open apps, tap buttons, scroll and enter text.
+
+**Nimbus** sits at the screen edge, shows short replies and steps aside for actions. Tap the cloud for **Stop**. Speak back while a live model is talking to change direction.
 
 <p align="center">
   <img src="docs/images/home.png" width="30%" alt="Skytaps home with Nimbus, microphone controls and active permissions">
