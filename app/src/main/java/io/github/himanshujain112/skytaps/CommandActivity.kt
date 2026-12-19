@@ -80,6 +80,7 @@ class CommandActivity : ComponentActivity() {
             Body(when (provider) {
                 Provider.LOCAL -> "Try “Open Clock”, “Go back”, “Scroll down” or “Tap Alarm”."
                 Provider.CHATGPT -> "Using ChatGPT plan. Tasks can share visible screen labels with OpenAI."
+                Provider.OPENAI -> "Using the OpenAI API. Tasks can share visible screen labels with OpenAI."
                 Provider.GEMINI -> "Using Gemini. Tasks can share visible screen labels with Google."
             })
             Spacer(Modifier.height(16.dp))

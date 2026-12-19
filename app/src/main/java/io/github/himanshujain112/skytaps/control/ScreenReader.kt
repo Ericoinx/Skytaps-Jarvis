@@ -5,7 +5,7 @@ import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import io.github.himanshujain112.skytaps.chat.UserNotice
 
-internal class LiveScreen(val view: Screen, val controls: List<AccessibilityNodeInfo>)
+internal class LiveScreen(val view: Screen, val controls: List<AccessibilityNodeInfo>, val allowImage: Boolean)
 
 private val restricted = setOf(
     "com.android.systemui", "com.android.permissioncontroller", "com.google.android.permissioncontroller",
@@ -22,11 +22,13 @@ internal fun PhoneService.readScreen(): LiveScreen {
     val controls = mutableListOf<AccessibilityNodeInfo>()
     val items = mutableListOf<Item>()
     var count = 0
+    var allowImage = true
     // Visit the complete exposed window before releasing any labels to the planner.
     // Fail closed on password fields, deep recursion or unusually large trees.
     fun visit(node: AccessibilityNodeInfo, depth: Int): String {
         if (++count > 1200 || depth > 48) throw UserNotice("This screen is too complex. Try a simpler view.")
         if (node.isPassword) throw UserNotice("Private field detected. Continue by hand.")
+        if (node.isEditable && (node.isFocused || !node.text.isNullOrEmpty())) allowImage = false
         val active = node.isVisibleToUser && node.isEnabled
         val tap = active && node.isClickable
         val edit = active && node.isEditable
@@ -60,5 +62,5 @@ internal fun PhoneService.readScreen(): LiveScreen {
     }
     visit(root, 0)
     if (items.isEmpty()) throw UserNotice("No readable controls in this app.")
-    return LiveScreen(Screen(app, root.windowId, items), controls)
+    return LiveScreen(Screen(app, root.windowId, items), controls, allowImage)
 }

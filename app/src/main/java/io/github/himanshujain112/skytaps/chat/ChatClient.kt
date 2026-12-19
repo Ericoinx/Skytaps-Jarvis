@@ -1,6 +1,7 @@
 package io.github.himanshujain112.skytaps.chat
 
 import android.content.Context
+import io.github.himanshujain112.skytaps.OpenAiVoice
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +21,10 @@ class UserNotice(message: String) : Exception(message)
 
 class ChatClient(private val context: Context) {
     private val file = AccountFile(context)
+    private val apiFile = AccountFile(context, "openai.bin", "skytaps.openai.v1")
+    private val keyLock = Mutex()
+    private val hasKey = MutableStateFlow(false)
+    val configured = hasKey.asStateFlow()
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .callTimeout(45, TimeUnit.SECONDS).readTimeout(35, TimeUnit.SECONDS).build()
     private val lock = Mutex()
@@ -30,6 +35,38 @@ class ChatClient(private val context: Context) {
         val record = runCatching { file.read() }.getOrElse { file.clear(); JSONObject() }
         if (record.has("access_token")) profile.value = record.optString("email", "ChatGPT account")
         record
+    }
+
+    init {
+        CoroutineScope(Dispatchers.IO).launch {
+            keyLock.withLock {
+                hasKey.value = runCatching { apiFile.read().optString("key").isNotBlank() }.getOrDefault(false)
+            }
+        }
+    }
+
+    suspend fun configureKey(value: String, voice: OpenAiVoice) = withContext(Dispatchers.IO) {
+        keyLock.withLock {
+            if (value.isEmpty()) {
+                apiFile.clear()
+                hasKey.value = false
+                return@withLock
+            }
+            val key = value.trim()
+            if (key.isBlank() || key.any { it !in '!'..'~' }) throw UserNotice("Enter a valid OpenAI API key.")
+            val req = Request.Builder().url("$API/models/${voice.model}")
+                .header("Authorization", "Bearer $key").build()
+            if (json(req).optString("id") != voice.model) throw UserNotice("Check access to ${voice.title}.")
+            currentCoroutineContext().ensureActive()
+            apiFile.write(JSONObject().put("key", key))
+            hasKey.value = true
+        }
+    }
+
+    suspend fun apiKey(): String = withContext(Dispatchers.IO) {
+        keyLock.withLock {
+            apiFile.read().optString("key").ifBlank { throw UserNotice("Add an OpenAI API key in Settings.") }
+        }
     }
 
     private suspend fun <T> locked(block: suspend (JSONObject) -> T): T = withContext(Dispatchers.IO) {
@@ -109,9 +146,18 @@ class ChatClient(private val context: Context) {
         fun authorized(endpoint: String) = Request.Builder().url("$API/$endpoint")
             .header("Authorization", "Bearer " + record.getString("access_token"))
         val slug = model ?: selectModel(json(authorized("models").build())).also { model = it }
-        val request = authorized("responses").header("Accept", "text/event-stream")
+        complete(authorized("responses"), slug, body)
+    }
+
+    suspend fun planWithKey(body: JSONObject): String {
+        val req = Request.Builder().url("$API/responses").header("Authorization", "Bearer ${apiKey()}")
+        return complete(req, "gpt-6-luna", body)
+    }
+
+    private suspend fun complete(builder: Request.Builder, slug: String, body: JSONObject): String {
+        val request = builder.header("Accept", "text/event-stream")
             .post(body.put("model", slug).toString().toRequestBody("application/json".toMediaType())).build()
-        request(request) { response ->
+        return request(request) { response ->
             val source = response.body?.source() ?: throw IOException()
             val events = ResponseEvents()
             while (!source.exhausted()) {
@@ -135,9 +181,9 @@ class ChatClient(private val context: Context) {
                     val value = response.use {
                         if (it.code >= 500) throw IOException()
                         if (!it.isSuccessful) throw UserNotice(when (it.code) {
-                            401, 403 -> "ChatGPT access denied. Check your plan or sign in again."
-                            429 -> "ChatGPT usage limit reached. Try again later."
-                            else -> "ChatGPT declined this request (${it.code}). Check the connection in Settings."
+                            401, 403 -> "OpenAI access denied. Check the selected account or API key."
+                            429 -> "OpenAI usage limit reached. Try again later."
+                            else -> "OpenAI declined this request (${it.code}). Check model access in Settings."
                         })
                         read(it)
                     }

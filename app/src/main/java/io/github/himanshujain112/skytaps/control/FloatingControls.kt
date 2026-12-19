@@ -10,6 +10,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.*
+import androidx.core.view.isEmpty
 import io.github.himanshujain112.skytaps.R
 import io.github.himanshujain112.skytaps.ui.NimbusView
 import io.github.himanshujain112.skytaps.ui.NimbusView.Mood
@@ -53,10 +54,19 @@ internal class FloatingControls(private val context: Context) {
         background = pill(Color.TRANSPARENT).apply { cornerRadius = dp(6).toFloat(); setStroke(dp(3), purple) }
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
-    private var canFold = false
-    private var folded = false
+    private val label = TextView(context).apply {
+        textSize = 15f
+        setTextColor(Color.WHITE)
+        setPadding(dp(7), dp(4), dp(7), dp(4))
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+    private val scroll = ScrollView(context).apply { addView(label) }
+    private val menu = LinearLayout(context).apply { gravity = Gravity.CENTER }
+    private var folded = true
+    private var expanded = false
+    private var done: (() -> Unit)? = null
     private val collapse = Runnable {
-        if (canFold && row.isAttachedToWindow) {
+        if (!expanded && row.isAttachedToWindow && nimbus.mood != Mood.ASKING) {
             folded = true
             positionBubble()
         }
@@ -67,7 +77,7 @@ internal class FloatingControls(private val context: Context) {
         if (bounds == null) return
         val r = Rect.unflattenFromString(bounds) ?: return
         if (r.isEmpty) return
-        if (position.y + dp(200) > r.top && position.y < r.bottom) {
+        if (r.height() < metrics.heightPixels * .65 && position.y + dp(190) > r.top && position.y < r.bottom) {
             position.y = if (r.centerY() > metrics.heightPixels / 2) dp(36)
                 else (metrics.heightPixels - dp(275)).coerceAtLeast(0)
         }
@@ -82,74 +92,76 @@ internal class FloatingControls(private val context: Context) {
 
     fun hide() {
         row.removeCallbacks(collapse)
+        expanded = false
+        done = null
         highlight(null)
         if (row.isAttachedToWindow) wm.removeViewImmediate(row)
         bubble.removeAllViews()
     }
 
     fun idle(speak: () -> Unit, type: () -> Unit, close: () -> Unit) =
-        display(null, Mood.RESTING) {
+        display("Tap Nimbus for controls", Mood.RESTING) {
             icon(R.drawable.ic_mic, "Speak", purple, speak)
             icon(R.drawable.ic_keyboard, "Type a command", ink, type)
             icon(R.drawable.ic_close, "Hide Nimbus", ink, close)
         }
 
-    fun busy(status: String, stop: () -> Unit) = display(status, Mood.THINKING) {
+    fun busy(status: String, stop: () -> Unit, bounds: String? = null) = display(status, Mood.THINKING, bounds) {
         button("Stop", red, stop)
     }
 
     fun listening(text: String, stop: () -> Unit) = display(text, Mood.LISTENING) {
-        addView(TextView(context).apply {
-            setTextColor(Color.rgb(129, 243, 214))
-            textSize = 13f
-            setText(R.string.live_badge)
-            gravity = Gravity.CENTER_VERTICAL
-        }, dp(64), dp(44))
         button("Stop", red, stop)
     }
 
     fun review(label: String, bounds: String?, allow: () -> Unit, stop: () -> Unit) =
-        display(label, Mood.ASKING, bounds) {
+        display("$label\nTap Nimbus to review.", Mood.ASKING, bounds) {
             button("Allow", purple, allow)
             button("Stop", red, stop)
         }
 
-    fun result(text: String, done: () -> Unit) = display(text, Mood.HAPPY) {
-        button("Done", purple, done)
+    fun result(text: String, done: () -> Unit) {
+        display(text, Mood.HAPPY) {}
+        this.done = done
     }
 
     private fun display(message: String?, mood: Mood, bounds: String? = null, actions: LinearLayout.() -> Unit) {
         row.removeCallbacks(collapse)
+        done = null
+        if (nimbus.mood == Mood.ASKING || mood == Mood.ASKING || mood == Mood.RESTING || mood == Mood.HAPPY)
+            expanded = false
+        val refreshActions = menu.isEmpty() || nimbus.mood != mood || mood == Mood.ASKING
         highlight(bounds)
         nimbus.mood = mood
-        canFold = mood == Mood.RESTING
         folded = false
-        handle.contentDescription = if (canFold) "Nimbus, toggle controls" else "Nimbus, move to other edge"
-        bubble.removeAllViews()
-        if (message != null) {
-            val label = TextView(context).apply {
-                text = message
-                textSize = 15f
-                setTextColor(Color.WHITE)
-                setPadding(dp(7), dp(4), dp(7), dp(9))
-                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-            }
-            val scroll = ScrollView(context).apply { addView(label) }
-            val width = dp(218).coerceAtMost((metrics.widthPixels - dp(116)).coerceAtLeast(dp(120)))
-            label.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), 0)
-            bubble.addView(scroll, width, label.measuredHeight.coerceAtMost(dp(124)))
+        handle.contentDescription = if (mood == Mood.ASKING) "Nimbus, review this action" else "Nimbus, show controls"
+        if (scroll.parent == null) {
+            bubble.addView(scroll)
+            bubble.addView(menu, LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
-        bubble.addView(LinearLayout(context).apply { gravity = Gravity.CENTER; actions() })
+        label.text = message
+        val width = dp(222).coerceAtMost((metrics.widthPixels - dp(116)).coerceAtLeast(dp(120)))
+        label.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.AT_MOST), 0)
+        scroll.layoutParams = LinearLayout.LayoutParams(label.measuredWidth, label.measuredHeight.coerceAtMost(dp(136)))
+        if (mood == Mood.LISTENING) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+        else scroll.scrollTo(0, 0)
+        if (refreshActions) {
+            menu.removeAllViews()
+            menu.actions()
+        }
+        menu.visibility = if (expanded) View.VISIBLE else View.GONE
         positionBubble()
-        if (canFold) row.postDelayed(collapse, 5500)
+        if (mood != Mood.ASKING && mood != Mood.THINKING) row.postDelayed(collapse, 5000)
     }
 
     private fun positionBubble() {
         // Keep the mascot attached while dragging so Android keeps dispatching touch events.
         if (handle.parent == null) row.addView(handle, dp(65), dp(65))
-        row.removeView(tail)
-        row.removeView(bubble)
-        if (!folded) {
+        if (folded || (row.indexOfChild(bubble) == 0) != onRight) {
+            row.removeView(tail)
+            row.removeView(bubble)
+        }
+        if (!folded && bubble.parent == null) {
             row.addView(tail, if (onRight) 0 else 1, LinearLayout.LayoutParams(dp(12), dp(12)).apply {
                 if (onRight) leftMargin = -dp(7) else rightMargin = -dp(7)
             })
@@ -189,8 +201,14 @@ internal class FloatingControls(private val context: Context) {
         override fun performClick(): Boolean {
             super.performClick()
             row.removeCallbacks(collapse)
-            if (canFold) folded = !folded else onRight = !onRight
+            done?.invoke()
+            if (!row.isAttachedToWindow) return true
+            folded = false
+            expanded = !expanded
+            menu.visibility = if (expanded) VISIBLE else GONE
+            contentDescription = if (expanded) "Nimbus, hide controls" else "Nimbus, show controls"
             positionBubble()
+            if (!expanded) row.postDelayed(collapse, 3000)
             return true
         }
 

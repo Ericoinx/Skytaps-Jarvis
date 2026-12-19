@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import io.github.himanshujain112.skytaps.CommandActivity
@@ -17,6 +18,9 @@ import io.github.himanshujain112.skytaps.live.ListeningService
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 
 class PhoneService : AccessibilityService() {
     companion object {
@@ -30,6 +34,12 @@ class PhoneService : AccessibilityService() {
     private val planner get() = (application as Skytaps).planner
     private val live get() = ListeningService.active.value
     private var clearMessage: Job? = null
+    private val turn = PhoneTurn(SystemClock::elapsedRealtime)
+    private val toolLock = Mutex()
+    private var review: CompletableDeferred<Boolean>? = null
+    private var ignoreOwnEventsUntil = 0L
+    private var touched = false
+    private var nextUtterance = true
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = dismiss()
     }
@@ -40,8 +50,21 @@ class PhoneService : AccessibilityService() {
         service.value = this
     }
 
-    // The service reads the active window only when the user starts a task.
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null || event.packageName == packageName || event.packageName == null) return
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (review != null && event.packageName != reviewPackage) review?.complete(false)
+            return
+        }
+        if (event.eventTime <= ignoreOwnEventsUntil || (!live && task?.isActive != true)) return
+        // The user changed the app while we were observing, deciding or waiting for approval.
+        if (task?.isActive == true || review != null || toolLock.isLocked || (live && turn.active)) {
+            task?.cancel()
+            interruptTools()
+            touched = true
+            result("You have control. ${if (live) "Say another command to continue." else ""}".trim())
+        }
+    }
     override fun onInterrupt() = dismiss()
     override fun onDestroy() {
         if (service.value === this) {
@@ -59,6 +82,8 @@ class PhoneService : AccessibilityService() {
     }
 
     fun liveEnded(message: String?) {
+        interruptTools()
+        touched = false
         clearMessage?.cancel()
         task?.cancel()
         task = null
@@ -73,12 +98,13 @@ class PhoneService : AccessibilityService() {
     }
 
     fun listening(text: String) {
-        if (!live || task?.isActive == true) return
+        if (!live || task?.isActive == true || review != null) return
         clearMessage?.cancel()
         overlay.listening(text.ifBlank { "Listening…" }, ::stop)
     }
 
     fun cancelAction() {
+        interruptTools()
         task?.cancel()
         task = null
         result("Command cancelled.")
@@ -99,6 +125,7 @@ class PhoneService : AccessibilityService() {
     }
 
     fun showControls() {
+        review?.complete(false)
         task?.cancel()
         task = null
         overlay.idle({ compose(true) }, { compose(false) }, ::dismiss)
@@ -110,6 +137,8 @@ class PhoneService : AccessibilityService() {
     }
 
     fun runCommand(command: String) {
+        touched = false
+        review?.complete(false)
         clearMessage?.cancel()
         task?.cancel()
         task = scope.launch {
@@ -128,6 +157,67 @@ class PhoneService : AccessibilityService() {
                 result("Connection lost. Please try again.")
             } catch (_: Exception) {
                 result("Couldn't complete this command safely. Try a shorter request.")
+            }
+        }
+    }
+
+    private var reviewPackage: String? = null
+
+    fun interruptTools() {
+        turn.end()
+        nextUtterance = true
+        review?.complete(false)
+        review = null
+        reviewPackage = null
+        clearMessage?.cancel()
+        if (live) listening("")
+    }
+
+    fun spoken(text: String, final: Boolean) {
+        if (!live || text.isBlank()) return
+        if (nextUtterance) {
+            turn.begin()
+            touched = false
+            nextUtterance = false
+        }
+        if (final) nextUtterance = true
+        listening(text.takeLast(260))
+    }
+
+    fun answer(text: String) {
+        if (live && !touched && !toolLock.isLocked && review == null && text.isNotBlank())
+            listening(text.trim().takeLast(500))
+    }
+
+    suspend fun tool(arguments: JSONObject): String {
+        // A fast tool call can arrive just before the corresponding input transcript.
+        // It must still have a spoken turn before receiving any controls.
+        if (!turn.active && !touched && arguments.optString("action") == "observe") {
+            withTimeoutOrNull(1500) { while (!turn.active && live && !touched) delay(50) }
+        }
+        val epoch = turn.epoch
+        return toolLock.withLock {
+            try {
+                turn.check(epoch)
+                val screen = readScreen().view
+                if (arguments.optString("action") == "observe") return@withLock turn.observe(screen, epoch)
+                val step = turn.consume(arguments, screen)
+                val after = withTimeoutOrNull(75_000) {
+                    act(screen, step) { turn.check(epoch) }
+                } ?: throw UserNotice("Approval timed out.")
+                val result = turn.observe(after, epoch)
+                listening("Listening…")
+                result
+            } catch (cancelled: CancellationException) {
+                if (live && epoch == turn.epoch) interruptTools()
+                throw cancelled
+            } catch (e: Exception) {
+                val reason = (e as? UserNotice)?.message ?: "Couldn't safely perform that action."
+                if (epoch == turn.epoch) {
+                    interruptTools()
+                    result(reason)
+                }
+                JSONObject().put("error", reason).put("stopped", true).toString()
             }
         }
     }
@@ -158,39 +248,72 @@ class PhoneService : AccessibilityService() {
             }
             currentCoroutineContext().ensureActive()
             if (step.kind == Kind.DONE || step.kind == Kind.STOP) return step.text
-            before.validate(step)
-            if (step.needsReview) {
-                checkScreen(before)
-                val review = CompletableDeferred<Unit>()
-                val name = runCatching {
-                    packageManager.getApplicationLabel(packageManager.getApplicationInfo(before.app, 0))
-                }.getOrDefault(before.app)
-                overlay.review("$name · ${before.describe(step)}", before.items.getOrNull(step.target)?.bounds,
-                    { review.complete(Unit) }, ::stop)
-                review.await()
-            }
-            currentCoroutineContext().ensureActive()
-            val current = checkScreen(before)
-            overlay.busy("Checking the result…", ::stop)
-            when (step.kind) {
-                Kind.HOME, Kind.BACK -> navigate(step.kind)
-                Kind.OPEN -> if (!launch(step.text)) throw UserNotice("No unique app named ${step.text}.")
-                else -> perform(current.controls[step.target], step)
-            }
-            delay(550)
-            var after = readScreen().view
-            if (after == before) {
-                delay(600)
-                after = readScreen().view
-            }
-            if (after == before)
-                throw UserNotice("I couldn't verify a change. Stopped to avoid repeating the action.")
-            if (step.kind == Kind.TYPE && after.items.none { it.fieldValue == step.text })
-                throw UserNotice("I couldn't verify the new text. Please check it.")
+            act(before, step) {}
             if (direct != null) return "Done."
             history.add(before.describe(step))
         }
         return "Stopped after eight steps. Check the screen before continuing."
+    }
+
+    private suspend fun act(before: Screen, step: Step, checkTurn: () -> Unit): Screen {
+        before.validate(step)
+        val bounds = before.items.getOrNull(step.target)?.bounds
+        when (decide(step, before)) {
+            Decision.BLOCK -> throw UserNotice("Please handle credentials and permissions yourself.")
+            Decision.REVIEW -> {
+                checkScreen(before)
+                val pending = CompletableDeferred<Boolean>()
+                review = pending
+                reviewPackage = before.app
+                val name = runCatching {
+                    packageManager.getApplicationLabel(packageManager.getApplicationInfo(before.app, 0))
+                }.getOrDefault(before.app)
+                overlay.review("$name · ${before.describe(step)}", bounds,
+                    { pending.complete(true) }, ::stop)
+                try {
+                    if (!pending.await()) throw UserNotice("That action was cancelled.")
+                } finally {
+                    if (review === pending) {
+                        review = null
+                        reviewPackage = null
+                    }
+                }
+            }
+            Decision.RUN -> {
+                val message = when (step.kind) {
+                    Kind.TYPE -> "Entering text…"
+                    Kind.DOWN, Kind.UP -> "Scrolling…"
+                    Kind.TAP -> "Tapping ${before.items[step.target].label.take(58)}"
+                    Kind.OPEN -> "Opening ${step.text}"
+                    else -> "Navigating…"
+                }
+                overlay.busy(message, ::stop, bounds)
+                if (bounds != null) delay(175)
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        checkTurn()
+        val current = checkScreen(before)
+        ignoreOwnEventsUntil = SystemClock.uptimeMillis() + 760
+        when (step.kind) {
+            Kind.HOME, Kind.BACK -> navigate(step.kind)
+            Kind.OPEN -> if (!launch(step.text) { checkTurn(); checkScreen(before) })
+                throw UserNotice("No unique app named ${step.text}.")
+            else -> perform(current.controls[step.target], step)
+        }
+        overlay.busy("Checking the result…", ::stop)
+        delay(440)
+        checkTurn()
+        var after = readScreen().view
+        if (after == before) {
+            delay(640)
+            checkTurn()
+            after = readScreen().view
+        }
+        if (after == before) throw UserNotice("I couldn't verify a change. Stopped to avoid repeating the action.")
+        if (step.kind == Kind.TYPE && after.items.none { it.fieldValue == step.text })
+            throw UserNotice("I couldn't verify the new text. Please check it.")
+        return after
     }
 
     private fun noMatch(goal: String) = UserNotice(
@@ -225,7 +348,7 @@ class PhoneService : AccessibilityService() {
     }
 
     @Suppress("DEPRECATION")
-    private suspend fun launch(name: String): Boolean {
+    private suspend fun launch(name: String, beforeLaunch: () -> Unit = {}): Boolean {
         val activity = withContext(Dispatchers.IO) {
             val filter = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             val launchers = packageManager.queryIntentActivities(filter, 0)
@@ -236,6 +359,7 @@ class PhoneService : AccessibilityService() {
             } else exact
             matches.singleOrNull()?.activityInfo
         } ?: return false
+        beforeLaunch()
         startActivity(Intent.makeMainActivity(android.content.ComponentName(activity.packageName, activity.name))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         return true

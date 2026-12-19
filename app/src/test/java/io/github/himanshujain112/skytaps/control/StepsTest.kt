@@ -34,10 +34,11 @@ class StepsTest {
         assertNotEquals(screen, screen.copy(items = screen.items.toMutableList().also { it[0] = tap.copy(bounds = "5 6 90 90") }))
     }
 
-    @Test fun editsAndTapsRequireReview() {
-        assertTrue(decodeStep("""{"action":"launch","text":"Clock"}""", screen).needsReview)
-        assertTrue(decodeStep("""{"action":"tap","target":0}""", screen).needsReview)
-        assertTrue(decodeStep("""{"action":"type","target":1,"text":"hello"}""", screen).needsReview)
+    @Test fun ordinaryActionsRunAndTheModelCanEscalate() {
+        assertEquals(Decision.RUN, decide(decodeStep("""{"action":"launch","text":"Clock"}""", screen), screen))
+        assertEquals(Decision.RUN, decide(decodeStep("""{"action":"tap","target":0}""", screen), screen))
+        val step = decodeStep("""{"action":"type","target":1,"text":"hello","sensitive":true}""", screen)
+        assertEquals(Decision.REVIEW, decide(step, screen, step.sensitive))
         assertEquals(Kind.UP, decodeStep("""{"action":"up","target":2}""", screen).kind)
     }
 

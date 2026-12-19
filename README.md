@@ -3,12 +3,12 @@
 [![Android checks](https://github.com/himanshujain112/skytaps/actions/workflows/android.yml/badge.svg?branch=main)](https://github.com/himanshujain112/skytaps/actions/workflows/android.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-5544DC)](LICENSE)
 
-Control your Android phone by voice or text. **Nimbus**, a small cloud at the edge of the screen, shows what Skytaps heard, highlights the next tap and waits for your approval.
+Control your Android phone by voice or text. **Nimbus** sits at the screen edge, shows short replies and steps aside for actions. Tap the cloud for **Stop**. Speak back while a live model is talking to change direction.
 
 <p align="center">
   <img src="docs/images/home.png" width="30%" alt="Skytaps home with Nimbus, microphone controls and active permissions">
-  <img src="docs/images/live.png" width="30%" alt="Nimbus asking before tapping the highlighted Alarm tab in Clock">
-  <img src="docs/images/settings.png" width="30%" alt="Choosing local controls, ChatGPT or Gemini in Settings">
+  <img src="docs/images/live.png" width="30%" alt="Nimbus confirms that it opened Clock in a text bubble">
+  <img src="docs/images/settings.png" width="30%" alt="Choosing between GPT Realtime and GPT-Live in OpenAI settings">
 </p>
 
 Skytaps is written in Kotlin with Jetpack Compose and Material 3. It runs on Android 9 and newer without root access or a desktop companion. Local commands work without an account.
@@ -18,31 +18,40 @@ Skytaps is written in Kotlin with Jetpack Compose and Material 3. It runs on And
 1. [Build from source](#build-and-test) or download **skytaps-debug** from a successful [Android workflow run](https://github.com/himanshujain112/skytaps/actions/workflows/android.yml). Unzip the artifact and install the APK. GitHub requires sign-in for artifact downloads.
 2. Enable Skytaps in Android Accessibility settings. Grant microphone access to use voice, or select **Type instead**.
 3. Choose **Local** and press **Start live listening**. On first use, download the English speech model (about 40 MB) and confirm **Start listening**.
-4. Say “Open Clock”, wait for Clock, then say “Tap Alarm”. Check the highlighted tab. Press **Allow** to tap it.
-5. Say “cancel” to interrupt the current task. Say “stop listening”, press **Stop**, or use the notification to end microphone capture.
+4. Say “Open Clock”, wait for Clock, then say “Tap Alarm”. Both actions run in the same session without confirmation.
+5. Say “cancel” to interrupt a task. To end the session, say “stop listening”, tap Nimbus and press **Stop**, or use the notification. The microphone stays on between tasks.
 
-You can drag Nimbus between edges. **Show Nimbus** opens the floating controls without starting live audio. Tap Nimbus on the home screen to dictate a single command and review the transcript before running it.
+Drag Nimbus between edges. Bubbles disappear after a few seconds. **Show Nimbus** opens the floating companion without starting live audio. Tap Nimbus on the home screen to dictate a single command and review the transcript before running it. After the initial explanation, the same live configuration starts in one tap. Switching live providers or enabling image sharing can show a new explanation.
 
 Local commands also include “Go home”, “Go back”, “Recent apps”, “Scroll down”, “Scroll up”, “Open” followed by a launcher name and “Tap” followed by an exact visible label.
 
 ## Choose a provider
 
-| Mode | Live speech recognition | Task planning |
+| Mode | Live experience | Phone actions |
 | --- | --- | --- |
 | Local | English on the device using [Vosk](https://alphacephei.com/vosk/models) | Built-in commands on the device |
 | ChatGPT | English on the device using Vosk | [OpenAI Responses API](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) through an eligible ChatGPT plan |
-| Gemini | Microphone audio streams to [Gemini Transcribe Live](https://aistudio.google.com/docs/live-api/live-transcribe) | [Gemini Flash](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash) with a personal API key |
+| OpenAI · [GPT Realtime](https://developers.openai.com/api/docs/guides/realtime-conversations) | Two-way voice with `gpt-realtime-2.1`, optional screen images | Direct phone tool calls |
+| OpenAI · [GPT-Live 1.2](https://developers.openai.com/api/docs/guides/live) | Full-duplex voice with `gpt-live-1.2` over WebSocket | [Responses delegation](https://developers.openai.com/api/docs/guides/live-delegation) to `gpt-6-luna`, using accessibility controls |
+| [Gemini Live](https://aistudio.google.com/docs/live-api) | Two-way voice with `gemini-live-1`, optional screen images | Direct phone tool calls |
 
-Open **Settings** to change providers. The green **Active** indicator identifies the current choice. Local commands run first. When a command needs a model, only the selected planner receives the request.
+Open **Settings** to change providers. **Active** identifies your current choice. In a cloud voice session the live model hears microphone audio continuously. It requests the current controls, selects one action and receives the updated screen state. Each control ID is scoped to one observation. New speech can interrupt playback and pending work.
+
+Typed commands, single-command dictation and local speech sessions try built-in actions first. The OpenAI API option uses `gpt-6-luna` for other typed requests. Gemini uses [Gemini Flash](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash). Skytaps never silently switches providers.
 
 - **ChatGPT** uses the [open-source sign-in flow](https://developers.openai.com/siwc/token-sharing-open-source). Continue in your browser, grant plan usage and return to Skytaps. The app uses the first listed model available to your account. Check **Manage usage** for plan limits.
-- **Gemini** uses your own [Google AI Studio key](https://aistudio.google.com/apikey). Use a separate key restricted to the Gemini API. Skytaps checks model access before saving it. Live transcription requires its own model access and quota. Google may charge for API use. Never paste keys into issues or commits.
+- **OpenAI** uses your personal [OpenAI API key](https://platform.openai.com/api-keys). Select GPT Realtime or GPT-Live before connecting. Live voice requires separate API access and billing. ChatGPT plan sign-in covers the [eligible Responses API workflow](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations). GPT-Live delegation can incur both voice and backend charges.
+- **Gemini** uses a personal [Google AI Studio key](https://aistudio.google.com/apikey). Restrict the key to the Gemini API. Live voice and Flash require access and quota for their respective models.
+
+Model availability varies by account. Checking a key does not guarantee live session access. Use personal keys only on a trusted device. Never bundle shared project keys in an APK or paste keys into issues or commits.
 
 ## Privacy and controls
 
-- **Live listening** processes nearby speech continuously after you start it. Speech can trigger actions without a wake word. In Gemini mode even local commands are transcribed by Google. In Local and ChatGPT modes live audio stays on the phone. Single-command dictation uses Android’s recognizer, which may process audio online.
-- **Screen access** uses Android accessibility nodes during tasks. Connected planning can share the request, app package, visible labels, control states and recent steps with the selected provider. Labels may include private messages. Avoid sensitive screens. Skytaps sends no screenshots or screen video. It does not upload an inventory of installed apps.
-- **Action review** is required for taps, text replacements and model-requested launches. Scrolling, navigation and directly requested app launches can run without approval. A fresh screen check cancels a pending action if the window or controls have changed. Some games and custom views expose little or no usable text.
+- **Live listening** processes nearby speech continuously after you start it. Speech can trigger actions without a wake word. Audio goes to OpenAI or Google in their API modes. In Local and ChatGPT modes live audio stays on the phone. Single-command dictation uses Android’s recognizer, which may process audio online.
+- **Screen access** uses accessibility nodes. Connected tasks can share your request, app package, visible labels, control states and recent steps. Labels may include private messages. Skytaps does not upload an inventory of installed apps. Games and custom views can expose few usable controls.
+- **Share screen images** starts off. With GPT Realtime or Gemini Live active, enable it under **Settings** on Android 11 or newer. During live sessions, changing images can go to the selected provider at up to one per second. Android 14 and newer capture the active window. Older supported versions capture the display and may include notifications and other apps. Images can contain private data and increase cost. Stop before opening sensitive screens.
+- **Action review** uses target labels, control metadata, surrounding text and model risk signals. Routine actions run automatically. When Nimbus flags a consequential action such as sending, deleting or paying, tap the cloud to review it. Only an explicit tap on **Allow** confirms it. Credential and system permission prompts are blocked when detected. These checks are heuristic, particularly on localized or unlabeled screens. Avoid using automation for sensitive accounts or financial transactions.
+- **Taking over** by clicking, scrolling or editing can cancel pending work. A changed window or control invalidates a pending step. Recognition and interruption can be imperfect. Use the notification or tap Nimbus for immediate manual control.
 - **Stopping** cancels pending work. It cannot undo an action that already ran. Locking the phone, returning to Skytaps or losing the accessibility service stops the live session. Each task has a limit of eight steps and three minutes. Stop the session explicitly after a task.
 - **Storage** uses Android Keystore to protect credentials and excludes them from backups. There is no persistent task history. The optional speech model is checksum-verified before installation. Skytaps uses an accessibility overlay and needs no separate draw-over-apps permission.
 

@@ -9,6 +9,7 @@ import android.content.pm.ServiceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -17,6 +18,9 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import io.github.himanshujain112.skytaps.Provider
+import io.github.himanshujain112.skytaps.OpenAiVoice
+import io.github.himanshujain112.skytaps.control.frames
+import org.json.JSONObject
 import io.github.himanshujain112.skytaps.R
 import io.github.himanshujain112.skytaps.Skytaps
 import io.github.himanshujain112.skytaps.chat.UserNotice
@@ -55,7 +59,9 @@ class ListeningService : Service() {
         if (running != null) return START_NOT_STICKY
         val app = application as Skytaps
         val phone = PhoneService.current.value
-        val cloud = app.planner.selected.value == Provider.GEMINI
+        val provider = app.planner.selected.value
+        val cloud = provider.liveCloud
+        val images = app.planner.images.value && Build.VERSION.SDK_INT >= 30
         try {
             check(phone != null && getSystemService(PowerManager::class.java).isInteractive &&
                 !getSystemService(KeyguardManager::class.java).isKeyguardLocked)
@@ -66,7 +72,11 @@ class ListeningService : Service() {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             val notice = NotificationCompat.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_mic).setContentTitle("Skytaps live listening")
-                .setContentText(if (cloud) "Microphone audio goes to Gemini" else "Speech is recognized on this phone")
+                .setContentText(when {
+                    images -> "Audio and screen images go to ${provider.title}"
+                    cloud -> "Microphone audio goes to ${provider.title}"
+                    else -> "Speech is recognized on this phone"
+                })
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setOngoing(true)
                 .addAction(R.drawable.ic_stop, "Stop listening", stop).build()
@@ -84,7 +94,7 @@ class ListeningService : Service() {
             val ready = { phone.listening("") }
             val transcript = { text: String, final: Boolean -> hear(phone, text, final) }
             try {
-                if (cloud) GeminiTranscriber(app.gemini.apiKey()).run(microphone(), ready, transcript)
+                if (cloud) converse(app, phone, provider, images)
                 else app.speech.run(microphone(), ready, transcript)
                 finishSession("Listening ended.")
             } catch (cancelled: CancellationException) {
@@ -100,6 +110,48 @@ class ListeningService : Service() {
         return START_NOT_STICKY
     }
 
+    private suspend fun converse(app: Skytaps, service: PhoneService, provider: Provider, images: Boolean) =
+        coroutineScope {
+            val engine = when (provider) {
+                Provider.GEMINI -> GeminiLive(app.gemini.apiKey())
+                Provider.OPENAI -> when (app.planner.openAiVoice.value) {
+                    OpenAiVoice.REALTIME -> OpenAiRealtime(app.chat.apiKey())
+                    OpenAiVoice.LIVE -> GptLive(app.chat.apiKey())
+                }
+                else -> error("Expected a speech provider")
+            }
+            val playback = VoicePlayback(this)
+            val events = object : RealtimeEvents {
+                override fun ready() = service.listening("")
+                override fun reply(text: String) = service.answer(text)
+                override fun playback(pcm: ByteArray) = playback.submit(pcm)
+                override fun interrupt() {
+                    playback.interrupt()
+                    service.interruptTools()
+                }
+
+                override fun heard(text: String, final: Boolean) {
+                    when (turns.accept(text, final)) {
+                        VoiceTurns.Event.End -> finishSession()
+                        VoiceTurns.Event.Cancel -> {
+                            playback.interrupt()
+                            service.cancelAction()
+                        }
+                        VoiceTurns.Event.Ignore -> Unit
+                        else -> service.spoken(text, final)
+                    }
+                }
+
+                override suspend fun phone(arguments: JSONObject) = service.tool(arguments)
+            }
+            val rate = if (provider == Provider.GEMINI) SAMPLE_RATE else 24_000
+            try {
+                engine.run(microphone(rate, duplex = true), if (images) service.frames() else emptyFlow(), events)
+            } finally {
+                playback.close()
+            }
+        }
+
     private fun hear(phone: PhoneService, text: String, final: Boolean) {
         if (running !== this) return
         when (val event = turns.accept(text, final)) {
@@ -109,7 +161,7 @@ class ListeningService : Service() {
                 buffered = ""
                 phone.cancelAction()
             }
-            VoiceTurns.Event.Ignore -> phone.listening("")
+            VoiceTurns.Event.Ignore -> Unit
             is VoiceTurns.Event.Preview -> {
                 phone.listening(event.text)
                 if (event.text.isNotBlank() && buffered.isNotEmpty()) schedule(phone, 1200)
@@ -138,20 +190,29 @@ class ListeningService : Service() {
         }
     }
 
-    private fun microphone(): Flow<ByteArray> = flow {
+    private fun microphone(rate: Int = SAMPLE_RATE, duplex: Boolean = false): Flow<ByteArray> = flow {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             throw UserNotice("Allow microphone access in Skytaps.")
         val channel = AudioFormat.CHANNEL_IN_MONO
         val encoding = AudioFormat.ENCODING_PCM_16BIT
-        val minimum = AudioRecord.getMinBufferSize(SAMPLE_RATE, channel, encoding)
+        val minimum = AudioRecord.getMinBufferSize(rate, channel, encoding)
         if (minimum <= 0) throw UserNotice("The microphone is unavailable.")
-        val recorder = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE, channel,
-            encoding, maxOf(minimum * 2, SAMPLE_RATE))
+        val source = if (duplex) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION
+        val recorder = AudioRecord(source, rate, channel, encoding, maxOf(minimum * 2, rate))
+        var echo: AcousticEchoCanceler? = null
         try {
+            if (duplex && AcousticEchoCanceler.isAvailable()) {
+                echo = runCatching { AcousticEchoCanceler.create(recorder.audioSessionId) }.getOrNull()
+                try {
+                    echo?.enabled = true
+                } catch (_: RuntimeException) {
+                    // Some vendor audio paths already have a fixed echo canceller.
+                }
+            }
             recorder.startRecording()
             if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING)
                 throw UserNotice("Couldn't start the microphone.")
-            val data = ByteArray(1920) // 60 ms at 16 kHz, 16-bit mono.
+            val data = ByteArray(rate * 2 * (if (duplex) 30 else 60) / 1000)
             while (currentCoroutineContext().isActive) {
                 val n = recorder.read(data, 0, data.size)
                 if (n <= 0) throw UserNotice("Microphone disconnected.")
@@ -161,6 +222,7 @@ class ListeningService : Service() {
             try {
                 if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder.stop()
             } finally {
+                echo?.release()
                 recorder.release()
             }
         }

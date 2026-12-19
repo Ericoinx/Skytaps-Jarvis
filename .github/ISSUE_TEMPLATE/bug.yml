@@ -20,7 +20,9 @@ body:
       options:
         - Local controls
         - Signed in with ChatGPT
-        - Gemini API
+        - GPT Realtime
+        - GPT-Live
+        - Gemini Live or Flash
         - Live listening
         - During setup or sign-in
         - Unsure or unrelated

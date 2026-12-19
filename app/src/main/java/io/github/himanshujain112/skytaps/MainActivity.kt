@@ -69,16 +69,17 @@ class AccountModel(application: Application) : AndroidViewModel(application) {
         app.planner.select(provider)
     }
 
-    fun key(value: String) {
+    fun key(provider: Provider, value: String) {
         if (busy) return
         login = runRequest {
-            if (value.isBlank()) {
-                if (app.planner.selected.value == Provider.GEMINI) app.planner.select(Provider.LOCAL)
-                app.gemini.forgetKey()
-            } else {
-                app.gemini.saveKey(value)
-                app.planner.select(Provider.GEMINI)
+            require(provider.liveCloud)
+            if (value.isBlank() && app.planner.selected.value == provider) {
+                app.planner.shareImages(false)
+                app.planner.select(Provider.LOCAL)
             }
+            if (provider == Provider.OPENAI) app.chat.configureKey(value, app.planner.openAiVoice.value)
+            else if (value.isBlank()) app.gemini.forgetKey() else app.gemini.saveKey(value)
+            if (value.isNotBlank()) app.planner.select(provider)
         }
     }
 
@@ -155,6 +156,9 @@ class MainActivity : ComponentActivity() {
         val service by PhoneService.current.collectAsStateWithLifecycle()
         val email by account.app.chat.identity.collectAsStateWithLifecycle()
         val geminiReady by account.app.gemini.configured.collectAsStateWithLifecycle()
+        val openAiReady by account.app.chat.configured.collectAsStateWithLifecycle()
+        val voice by account.app.planner.openAiVoice.collectAsStateWithLifecycle()
+        val images by account.app.planner.images.collectAsStateWithLifecycle()
         val provider by account.app.planner.selected.collectAsStateWithLifecycle()
         val downloaded by account.app.speech.available.collectAsStateWithLifecycle()
         val live by ListeningService.active.collectAsStateWithLifecycle()
@@ -191,25 +195,30 @@ class MainActivity : ComponentActivity() {
                 request.launch(RECORD_AUDIO)
             }
         })
-        val connection = Connection(email, geminiReady, provider, account::select, account::key,
+        val connection = Connection(email, geminiReady, openAiReady, provider, voice, account.app.planner::chooseVoice,
+            images, account.app.planner::shareImages, account::select, account::key,
             account.busy, account.message, account::signIn, account::cancel, account::signOut) {
             open(Intent(Intent.ACTION_VIEW, "https://chatgpt.com/settings/usage".toUri()))
         }
         if (!ready) Onboarding(access, connection) {
             prefs.edit { putBoolean("complete", true) }
             ready = true
-        } else Home(access, connection, startLive = { consent = true }, command = { voice ->
-            open(CommandActivity.intent(this, voice, fromHome = true))
+        } else Home(access, connection, startLive = {
+            if (account.app.planner.explained() && (provider.liveCloud || downloaded)) begin()
+            else consent = true
+        }, command = { speak ->
+            open(CommandActivity.intent(this, speak, fromHome = true))
         }, showControls = {
             service?.showControls()
             moveTaskToBack(true)
         })
 
         if (consent) LiveConsent(
-            provider, downloaded, account.progress, account.message, account::download,
+            connection, downloaded, account.progress, account.message, account::download,
             close = { account.cancel(); consent = false },
             begin = {
                 consent = false
+                account.app.planner.rememberExplanation()
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(POST_NOTIFICATIONS) != PERMISSION_GRANTED &&
                     !prefs.getBoolean("askedNotices", false)) {
                     prefs.edit { putBoolean("askedNotices", true) }
@@ -221,7 +230,7 @@ class MainActivity : ComponentActivity() {
         if (disclosure) AlertDialog(
             onDismissRequest = { disclosure = false },
             title = { Text("Allow phone control?") },
-            text = { Text("Skytaps uses Android Accessibility to read text and controls in other apps, tap buttons, scroll and enter text for your tasks.\n\nIf you choose ChatGPT or Gemini, it can send your request, the app name and visible labels to OpenAI or Google. These may include private messages. Local mode uses no cloud planner.\n\nTo agree, continue and switch on Skytaps in Accessibility settings. You can turn it off there at any time.") },
+            text = { Text("Skytaps uses Accessibility to read controls in other apps, tap, scroll and type. Routine actions run automatically.\n\nConnected tasks can send your request, app name and visible labels to OpenAI or Google. Live screen images are optional. These can include private messages.\n\nTo agree, continue and turn on Skytaps in Accessibility settings. You can turn it off there at any time.") },
             confirmButton = {
                 TextButton(onClick = { disclosure = false; open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
                     Text("Agree and continue")

@@ -54,7 +54,7 @@ fun Home(
                 Spacer(Modifier.height(18.dp))
                 Permissions(access, details = true)
                 Spacer(Modifier.height(24.dp))
-                Hint(R.drawable.ic_shield, "Skytaps keeps no task history. You can stop live listening from Nimbus or the notification.")
+                Hint(R.drawable.ic_shield, "Skytaps keeps no task history. Tap Nimbus for Stop, or use the notification.")
                 Spacer(Modifier.height(28.dp))
             }
         }
@@ -87,7 +87,7 @@ fun Home(
             }
         }
         Spacer(Modifier.height(16.dp))
-        Primary(if (access.service) "Start live listening" else "Enable Accessibility",
+        Primary(if (!access.service) "Enable Accessibility" else if (connection.provider.liveCloud) "Start live conversation" else "Start live listening",
             icon = if (access.service) R.drawable.ic_mic else R.drawable.ic_access) { microphone(startLive) }
         Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly) {
@@ -111,7 +111,8 @@ fun Home(
                 Text(when (connection.provider) {
                     Provider.LOCAL -> "Local controls"
                     Provider.CHATGPT -> "Using ChatGPT plan"
-                    Provider.GEMINI -> "Gemini API"
+                    Provider.GEMINI -> "Gemini Live"
+                    Provider.OPENAI -> connection.voice.title
                 }, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 Text("Change", color = Purple, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Glyph(R.drawable.ic_chevron, size = 16)
@@ -127,10 +128,11 @@ fun Home(
 
 @Composable
 fun LiveConsent(
-    provider: Provider, downloaded: Boolean, progress: Int?, error: String?,
+    connection: Connection, downloaded: Boolean, progress: Int?, error: String?,
     download: () -> Unit, close: () -> Unit, begin: () -> Unit
 ) {
-    val needsModel = !downloaded && provider != Provider.GEMINI
+    val provider = connection.provider
+    val needsModel = !downloaded && !provider.liveCloud
     AlertDialog(
         onDismissRequest = close,
         icon = { AndroidView(factory = { NimbusView(it) }, modifier = Modifier.size(76.dp)) },
@@ -140,9 +142,11 @@ fun LiveConsent(
                 Text(when (provider) {
                     Provider.LOCAL -> "Nimbus listens continuously in English and runs matching commands on this phone. Audio stays on your device."
                     Provider.CHATGPT -> "Speech is recognized in English on this phone. Connected tasks share the command and visible labels with OpenAI."
-                    Provider.GEMINI -> "Your microphone audio streams continuously to Google, including nearby voices. Gemini can also receive commands and screen labels. Usage may cost money."
+                    Provider.OPENAI -> "${connection.voice.title} streams microphone audio to OpenAI and speaks back. Phone actions use screen labels. API charges apply."
+                    Provider.GEMINI -> "Gemini Live streams microphone audio to Google and speaks back. Phone actions use screen labels. API charges apply."
                 })
-                Text("Nearby speech can start tasks. Taps and edits need approval. Say “cancel” to interrupt or “stop listening” to end. Locking the screen also ends the session.")
+                if (connection.images) Text("Live screen images will also be shared. They may include personal information. Turn this off in Settings.")
+                Text("Nearby voices can start tasks. Routine actions run automatically. Tap Nimbus to review sensitive actions or stop. Say “stop listening” to end the session.")
                 if (needsModel && progress == null) Text("Download the Vosk English model once (40 MB).")
                 if (progress != null) {
                     LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())

@@ -1,5 +1,4 @@
 <resources>
     <string name="app_name">Skytaps</string>
-    <string name="live_badge">●  Live</string>
-    <string name="service_description">Use spoken or typed commands to read controls, navigate, tap and type in other apps. When using ChatGPT or Gemini, Skytaps shares the request and visible labels with the chosen provider. Stop from the floating controls.</string>
+    <string name="service_description">Skytaps reads controls, navigates, taps and types in other apps. Connected tasks share visible labels with the chosen provider. With image sharing turned on, live sessions also send screen images. Tap Nimbus to stop.</string>
 </resources>

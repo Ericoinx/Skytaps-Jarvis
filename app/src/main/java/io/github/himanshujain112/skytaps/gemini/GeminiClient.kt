@@ -120,7 +120,7 @@ internal fun geminiRequest(key: String, body: JSONObject? = null): Request {
     val input = body.getJSONArray("input").getJSONObject(0).getString("content")
     val schema = JSONObject("""{
         "type":"object", "required":["action"], "additionalProperties":false,
-        "properties":{"action":{"type":"string"},"target":{"type":"integer"},"text":{"type":"string"}}
+        "properties":{"action":{"type":"string"},"target":{"type":"integer"},"text":{"type":"string"},"sensitive":{"type":"boolean"}}
     }""")
     val format = JSONObject().put("mimeType", "APPLICATION_JSON").put("schema", schema)
     val config = JSONObject().put("responseFormat", JSONObject().put("text", format))

@@ -16,7 +16,7 @@ The release build is unsigned. You don't need signing credentials to contribute.
 
 ## Check the behavior
 
-For changes to controls, try a harmless task in Clock using local controls. Verify that **Stop** cancels a pending action and that changing screens before approval prevents the tap. For voice changes, check that typing works with the mic denied, two commands run in a single live session, and locking the phone stops capture. Test providers with synthetic data. Keep the default test suite independent of accounts and API keys.
+For changes to controls, check that ordinary navigation runs without a prompt. Use a disposable test fixture to check that sensitive actions pause, tapping Nimbus reveals **Stop**, and switching screens cancels pending approval. For voice changes, check that typing works with the mic denied, two commands run in a single live session, and locking the phone stops capture. Test providers with synthetic data. Keep the default test suite independent of accounts and API keys.
 
 In your pull request, explain what changed, link any related issue and list the checks you ran or skipped. Keep credentials, private screen content and raw logs out of reports, attachments and commits.
 
