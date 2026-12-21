@@ -51,11 +51,13 @@ class GeminiLiveTest {
             assertEquals("phone", tool.getString("name"))
             assertTrue(tool.getJSONObject("parametersJsonSchema").has("properties"))
             assertEquals("BLOCKING", tool.getString("behavior"))
-            assertEquals("en-IN", setup.getJSONObject("generationConfig").getJSONObject("speechConfig").getString("languageCode"))
+            // No language is forced: Gemini follows the language the user speaks.
+            assertFalse(setup.getJSONObject("generationConfig").has("speechConfig"))
             assertTrue(setup.getJSONObject("contextWindowCompression").has("slidingWindow"))
             assertFalse(setup.getJSONObject("sessionResumption").has("handle"))
             assertEquals(0, setup.getJSONObject("inputAudioTranscription").length())
-            assertTrue(PhoneTool.instructions.contains("Always speak English"))
+            assertFalse(PhoneTool.instructions.contains("Always speak English"))
+            assertTrue(PhoneTool.instructions.contains("language the user is speaking"))
             assertFalse(events.ready.isCompleted)
             socket.receive("""{"setupComplete":{}}""")
             val inputs = List(3) { socket.sent.receive().getJSONObject("realtimeInput") }

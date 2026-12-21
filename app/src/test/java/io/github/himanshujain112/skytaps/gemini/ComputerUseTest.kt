@@ -38,10 +38,15 @@ class ComputerUseTest {
         for (args in listOf("""{"x":1000,"y":500}""", """{"x":500,"y":500.5}""",
             """{"x":0,"y":0}""", """{"x":500,"y":500,"safety_decision":{"decision":"blocked"}}"""))
             assertThrows(UserNotice::class.java) { computerStep(call(args), page, viewport) }
-        for (controls in listOf(listOf(button, button), listOf(button.copy(label = "Allow permission"))))
-            assertThrows(UserNotice::class.java) {
-                computerStep(call("""{"x":500,"y":500}"""), page.copy(items = controls), viewport)
-            }
+        assertThrows(UserNotice::class.java) {
+            computerStep(call("""{"x":500,"y":500}"""), page.copy(items = listOf(button, button)), viewport)
+        }
+        // Permission prompts are no longer blocked: they are asked and answered by voice.
+        val permission = page.copy(items = listOf(button.copy(label = "Allow permission")))
+        assertEquals(Decision.REVIEW, decide(computerStep(call("""{"x":500,"y":500}"""), permission, viewport), permission))
+        assertThrows(UserNotice::class.java) {
+            computerStep(call("""{"x":500,"y":500}"""), page.copy(items = listOf(button.copy(label = "Password"))), viewport)
+        }
     }
 
     @Test fun honorsReviewAndRejectsMultiActionAndArbitrarySubmissions() {

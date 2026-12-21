@@ -17,7 +17,35 @@ import kotlin.math.roundToInt
 
 /** Optional, in-memory images. Nothing is captured until an explicitly enabled voice session connects. */
 internal fun PhoneService.frames(): Flow<String> = flow {
+    // Live video (screen-share consent given): forward on-device keyframes as they arrive, newest only.
+    if (FrameHub.running.value) {
+        var sent: LiveFrame? = null
+        var sentAt = 0L
+        val gap = 1_000_000_000L / LIVE_SEND_FPS
+        while (currentCoroutineContext().isActive && FrameHub.running.value) {
+            val frame = FrameHub.latest.value
+            val now = System.nanoTime()
+            if (frame != null && frame !== sent && now - sentAt >= gap) {
+                val allowed = withContext(Dispatchers.Main.immediate) {
+                    try {
+                        readScreen().allowImage && !visualPlanning && !privateInteraction
+                    } catch (_: UserNotice) {
+                        false
+                    }
+                }
+                FrameHub.suppressed = !allowed
+                if (allowed) {
+                    emit(frame.jpeg)
+                    sent = frame
+                    sentAt = now
+                }
+            }
+            delay(1000L / LIVE_SEND_FPS / 2)
+        }
+        if (!currentCoroutineContext().isActive) return@flow
+    }
     var last: String? = null
+    var sentAt = 0L
     while (currentCoroutineContext().isActive) {
         val jpeg = withContext(Dispatchers.Main.immediate) {
             try {
@@ -35,17 +63,31 @@ internal fun PhoneService.frames(): Flow<String> = flow {
                 null // A window can disappear during capture or rotation.
             }
         }
-        if (jpeg != null && jpeg != last) emit(jpeg)
+        // Re-send an unchanged screen now and then so Gemini always has a current view of it.
+        val now = System.nanoTime()
+        if (jpeg != null && (jpeg != last || now - sentAt > 8_000_000_000L)) {
+            emit(jpeg)
+            sentAt = now
+        }
         last = jpeg
         delay(1100)
     }
 }
 
-internal data class VisualFrame(val jpeg: String, val viewport: Box)
+/** Images per second forwarded to a realtime model. Capture itself can run faster on device. */
+internal const val LIVE_SEND_FPS = 2
+
+internal data class VisualFrame(val jpeg: String, val viewport: Box, val lease: FrameLease? = null)
 
 internal suspend fun PhoneService.visualFrame(screen: Screen): VisualFrame? {
     val before = readScreen()
     if (privateInteraction || !before.allowImage || before.view != screen) return null
+    // Prefer a fresh live-video frame: no screenshot rate limit, and never one captured before the last input.
+    FrameHub.freshFrame()?.let { live ->
+        val after = readScreen()
+        if (!privateInteraction && after.allowImage && after.view == screen)
+            return VisualFrame(live.jpeg, Box(0, 0, live.screenWidth, live.screenHeight), live.lease)
+    }
     val shot = capture(screen.window) ?: return null
     val frame = shot.hardwareBuffer.use { buffer ->
         val viewport = if (Build.VERSION.SDK_INT >= 34) {

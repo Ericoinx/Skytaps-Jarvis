@@ -3,12 +3,76 @@ package io.github.himanshujain112.skytaps.control
 import io.github.himanshujain112.skytaps.chat.UserNotice
 
 private val imperative = Regex("""^(?:(?:can|could|would) you )?(?:please )?(?:open|click|tap|go|navigate|select|press|swipe|scroll|type|enter|choose|launch|switch|search|move|find|show|return|turn|play|watch|close|drag|expand|dismiss|slide|pull|lower|drop|bring|take|snap|capture|delete|remove|clear|set|mute|lock|hide|collapse|send|erase|discard|start)\b""")
-internal fun isActionRequest(text: String) = imperative.containsMatchIn(
-    canonical(text).removePrefix("hey nimbus ").removePrefix("nimbus ").removePrefix("actually ")
-)
+internal fun isActionRequest(text: String): Boolean {
+    val clean = canonical(text).removePrefix("hey nimbus ").removePrefix("nimbus ").removePrefix("actually ")
+    if (imperative.containsMatchIn(clean)) return true
+    return isForeignActionRequest(text)
+}
 
-/** Ephemeral context for a user-started session. No raw screen trees, field values or dictation. */
+/** Arabic-script letters (Persian, Arabic, Urdu …). Normalised so Arabic ي/ك match Persian ی/ک. */
+private val arabicScript = Regex("[\\u0600-\\u06FF\\u0750-\\u077F\\uFB50-\\uFDFF\\uFE70-\\uFEFF]")
+internal fun persian(text: String) = canonical(text.replace('ي', 'ی').replace('ك', 'ک').replace('\u200c', ' '))
+
+// Common Persian imperative verbs and verb stems. Persian places the verb last, so match anywhere.
+private val persianAction = Regex(
+    "(?<!\\p{L})(?:باز ?کن|ببند|بزن|برو|برگرد|پاک ?کن|حذف ?کن|بردار|بفرست|ارسال ?کن|بنویس|تایپ ?کن|" +
+    "جستجو ?کن|سرچ ?کن|پیدا ?کن|پخش ?کن|اجرا ?کن|اسکرول|بکش|نگه ?دار|انتخاب ?کن|روشن ?کن|خاموش ?کن|" +
+    "بگیر|نشون ?بده|نشان ?بده|بیار|بذار|بگذار|تنظیم ?کن|کم ?کن|زیاد ?کن|قفل ?کن|ضبط ?کن|زنگ ?بزن|" +
+    "تماس ?بگیر|بخون|بخوان|لمس ?کن|کلیک ?کن|نگه ?داری|بالا ?برو|پایین ?برو|عوض ?کن|تغییر ?بده|" +
+    "خالی ?کن|ببر|جابجا ?کن|جابه ?جا ?کن|بازش ?کن|پاکش ?کن|ببندش|حذفش ?کن|بفرستش|بده|بکن|کن)(?!\\p{L})"
+)
+private val foreignQuestion = Regex("(?:\\?|؟|^(?:چی|چه|چرا|چطور|چطوری|کی|کجا|کدام|کدوم|آیا|چند|چقدر)(?!\\p{L})|(?<!\\p{L})(?:چیه|کیه|کجاست|چنده)$)")
+
+/** Any non-English request: Persian verbs are recognised directly. Other scripts are treated as actions
+ * unless they look like a question, so the model (not an English regex) decides what to do. */
+internal fun isForeignActionRequest(text: String): Boolean {
+    val raw = text.trim()
+    if (raw.isEmpty() || raw.length > 600) return false
+    val latin = raw.count { it in 'a'..'z' || it in 'A'..'Z' }
+    val letters = raw.count { it.isLetter() }
+    if (letters == 0 || latin * 2 >= letters) return false
+    val words = persian(raw)
+    if (arabicScript.containsMatchIn(raw) && persianAction.containsMatchIn(words)) return true
+    if (foreignQuestion.containsMatchIn(raw.trim()) || foreignQuestion.containsMatchIn(words)) return false
+    return words.split(' ').count { it.isNotBlank() } >= 2
+}
+
+// Spoken answers to a voice approval question, in English and Persian (and a few common words elsewhere).
+private val yes = setOf("yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go ahead", "do it", "confirm", "confirmed",
+    "yes please", "yes do it", "approve", "allow", "continue", "proceed", "of course", "correct", "right",
+    "بله", "بلی", "آره", "اره", "آری", "باشه", "حتما", "حتماً", "انجام بده", "انجامش بده", "تایید", "تأیید",
+    "تایید میکنم", "تأیید می کنم", "تایید می کنم", "اوکی", "درسته", "برو", "بفرست", "پرداخت کن", "بله انجام بده",
+    "آره انجام بده", "آره بفرست", "بله بفرست", "si", "sí", "oui", "ja", "da", "evet", "نعم", "haan", "ha")
+private val no = setOf("no", "nope", "don t", "do not", "dont", "cancel", "stop", "wait", "never mind", "nevermind",
+    "not now", "no thanks", "نه", "نخیر", "خیر", "لغو", "لغو کن", "کنسل", "نکن", "نفرست", "صبر کن", "ولش کن", "بیخیال",
+    "بی خیال", "non", "nein", "hayır", "لا", "nahi")
+
+private fun answer(text: String) = persian(text).removePrefix("nimbus ").removeSuffix(" nimbus").trim()
+
+/** A clear spoken yes. Only exact short answers count, never a yes buried inside a new request. */
+internal fun isAffirmative(text: String): Boolean {
+    val words = answer(text)
+    if (words in yes) return true
+    val parts = words.split(' ')
+    return parts.size <= 4 && parts.first() in yes && parts.none { it in no } &&
+        parts.drop(1).all { it in yes || it in setOf("please", "lütfen", "لطفا", "لطفاً", "go", "ahead", "it", "do") }
+}
+
+internal fun isNegative(text: String): Boolean {
+    val words = answer(text)
+    return words in no || words.split(' ').let { it.size <= 4 && it.first() in no }
+}
+
+/** A short reply that is probably an answer to the pending question (any language) rather than a new task. */
+internal fun isAnswerLike(text: String) = answer(text).split(' ').size <= 4 && !isActionRequest(text)
+
+/** Ephemeral context for a user-started session. No raw screen trees, field values or dictation.
+ * Kept across pauses and short interruptions; it expires after [CONTEXT_MILLIS] of inactivity. */
 internal class Conversation(private val clock: () -> Long) {
+    companion object {
+        const val CONTEXT_MILLIS = 15 * 60_000L
+        const val MAX_RECENT = 30
+    }
     private val recent = ArrayDeque<String>()
     private var lastScroll: Step? = null
     private var scope: String? = null
@@ -36,7 +100,7 @@ internal class Conversation(private val clock: () -> Long) {
         if (clock() >= expires) reset()
         else if (app != scope) forgetTargets()
         scope = app
-        expires = clock() + 120_000
+        expires = clock() + CONTEXT_MILLIS
     }
 
     fun remember(app: String, action: Step, before: Screen? = null) {
@@ -53,7 +117,7 @@ internal class Conversation(private val clock: () -> Long) {
             else -> ""
         }
         recent.addLast("${action.kind} $detail".trim())
-        if (recent.size > 6) recent.removeFirst()
+        if (recent.size > MAX_RECENT) recent.removeFirst()
     }
 
     fun history(app: String): List<String> {

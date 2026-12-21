@@ -19,7 +19,11 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** One focus-free accessory at the edge of the display. Only the bubble and mascot intercept touches. */
-internal class FloatingControls(private val context: Context) {
+internal class FloatingControls(
+    private val context: Context,
+    /** Captions are transcripts, replies and results as text. Off by default: Nimbus speaks instead. */
+    private val captions: () -> Boolean = { true }
+) {
     private val wm = context.getSystemService(WindowManager::class.java)
     private val ink = Color.rgb(29, 30, 54)
     private val purple = Color.rgb(96, 79, 235)
@@ -115,6 +119,11 @@ internal class FloatingControls(private val context: Context) {
             icon(R.drawable.ic_close, "Hide Nimbus", ink, close)
         }
 
+    /** A spoken approval question is pending. The answer is given by voice; Stop is optional. */
+    fun asking(label: String, bounds: String?, stop: () -> Unit) = display(label, Mood.ASKING, bounds) {
+        button("Stop", red, stop)
+    }
+
     fun busy(status: String, stop: () -> Unit, bounds: String? = null) = display(status, Mood.THINKING, bounds) {
         if (ListeningService.active.value) button("Pause", purple, ListeningService::pause)
         button("Stop", red, stop)
@@ -156,7 +165,15 @@ internal class FloatingControls(private val context: Context) {
             bubble.addView(scroll)
             bubble.addView(menu, LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
-        label.text = message
+        if (captions() || mood == Mood.RESTING) {
+            label.text = message
+            scroll.visibility = View.VISIBLE
+        } else {
+            // Captions off (optional setting): only the animated mascot stays on screen until it is tapped.
+            label.text = ""
+            scroll.visibility = View.GONE
+            if (!expanded) folded = true
+        }
         val width = dp(222).coerceAtMost((metrics.widthPixels - dp(116)).coerceAtLeast(dp(120)))
         label.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.AT_MOST), 0)
         scroll.layoutParams = LinearLayout.LayoutParams(label.measuredWidth, label.measuredHeight.coerceAtMost(dp(136)))

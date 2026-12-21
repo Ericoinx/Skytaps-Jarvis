@@ -12,13 +12,15 @@ internal class VoiceTurns {
 
     fun accept(raw: String, final: Boolean): Event {
         val text = raw.trim()
-        val normalized = text.lowercase().trimEnd('.', '!', '?', ',')
-        if (normalized == "stop listening" || normalized == "end session") return Event.End
+        val normalized = text.lowercase().trimEnd('.', '!', '?', ',', '؟', '،', '!')
+            .replace('ي', 'ی').replace('ك', 'ک').trim()
+        if (normalized == "stop listening" || normalized == "end session" ||
+            normalized in setOf("گوش نده", "دیگه گوش نده", "جلسه رو تموم کن", "تمومش کن")) return Event.End
         if (!final) return Event.Preview(text.take(120))
         if (text.isBlank() || text.length > 600) return Event.Ignore
         return when (normalized) {
-            "stop", "stop everything", "stop skytaps" -> Event.End
-            "cancel", "cancel task", "cancel that" -> Event.Cancel
+            "stop", "stop everything", "stop skytaps", "بس کن", "بسه", "توقف", "تمام", "تموم" -> Event.End
+            "cancel", "cancel task", "cancel that", "لغو", "لغو کن", "کنسل", "کنسلش کن" -> Event.Cancel
             else -> Event.Command(text)
         }
     }

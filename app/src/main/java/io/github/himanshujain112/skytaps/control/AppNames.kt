@@ -15,6 +15,20 @@ private val launcherAliases = mapOf(
     "com.google.android.googlequicksearchbox" to listOf("google", "google search"),
     "com.whatsapp" to listOf("whatsapp", "whats app")
 )
+// Persian names for common apps, so "اینستاگرام رو باز کن" resolves like "open Instagram".
+private val persianAliases = mapOf(
+    "com.whatsapp" to listOf("واتساپ", "واتس اپ"), "org.telegram.messenger" to listOf("تلگرام"),
+    "com.android.settings" to listOf("تنظیمات"), "com.google.android.deskclock" to listOf("ساعت"),
+    "com.google.android.GoogleCamera" to listOf("دوربین"), "com.google.android.apps.photos" to listOf("گالری"),
+    "com.google.android.calendar" to listOf("تقویم"), "com.google.android.calculator" to listOf("ماشین حساب"),
+    "com.google.android.apps.messaging" to listOf("پیامک"), "com.google.android.dialer" to listOf("تلفن"),
+    "com.google.android.contacts" to listOf("مخاطبین"),
+    "com.android.chrome" to listOf("کروم"), "com.instagram.android" to listOf("اینستاگرام", "اینستا"),
+    "com.google.android.youtube" to listOf("یوتیوب"), "com.android.vending" to listOf("پلی استور", "گوگل پلی"),
+    "com.google.android.apps.maps" to listOf("نقشه", "گوگل مپ"), "com.google.android.gm" to listOf("جیمیل"),
+    "com.google.android.googlequicksearchbox" to listOf("گوگل")
+)
+private fun aliases(packageName: String) = launcherAliases[packageName].orEmpty() + persianAliases[packageName].orEmpty()
 
 private val separators = Regex("[^\\p{L}\\p{N}]+")
 internal fun canonical(value: String) = Normalizer.normalize(value, Normalizer.Form.NFKC)
@@ -36,11 +50,19 @@ internal fun launchRequest(text: String): LaunchRequest? {
 
 /** Match whole words in a free-form instruction, including brand aliases. */
 internal fun AppName.mentionedIn(speech: String): Boolean {
-    val words = " ${canonical(speech)} "
-    return (launcherAliases[packageName].orEmpty() + label).any {
-        val name = canonical(it)
+    val words = " ${persian(speech)} "
+    if ((aliases(packageName) + label).any {
+        val name = persian(it)
         name.length >= 2 && " $name " in words
-    }
+    }) return true
+    // Persian attaches particles to names ("اینستاگرامو"). Accept a prefix match for non-Latin names.
+    if ((persianAliases[packageName].orEmpty() + label).any { alias ->
+        val name = persian(alias)
+        name.length >= 3 && name.none { it in 'a'..'z' } && words.split(' ').any { it.startsWith(name) }
+    }) return true
+    // Speech in another script cannot be matched to a Latin app label locally; the model translated the name.
+    val letters = speech.count { it.isLetter() }
+    return letters > 0 && speech.count { it in 'a'..'z' || it in 'A'..'Z' } * 2 < letters
 }
 
 // Conservative speech-only fallback for short brand names with vowel and voicing errors.
@@ -63,7 +85,7 @@ internal fun resolveApp(request: String, apps: List<AppName>, spoken: Boolean): 
     val direct = matches(shortened)
     if (direct.isNotEmpty()) return direct.singleOrNull()
     val key = compact(shortened)
-    val aliases = apps.filter { app -> launcherAliases[app.packageName]?.any { compact(it) == key } == true }
+    val aliases = apps.filter { app -> aliases(app.packageName).any { compact(it) == key } }
     if (aliases.isNotEmpty()) return aliases.distinctBy { it.packageName }.singleOrNull()
     if (!spoken || ' ' in shortened) return null
     val heard = sound(key)

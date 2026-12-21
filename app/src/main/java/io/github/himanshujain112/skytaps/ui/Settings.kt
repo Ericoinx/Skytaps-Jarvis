@@ -40,6 +40,7 @@ fun SettingsScreen(access: Access, connection: Connection, back: () -> Unit) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             ModeSettings(connection)
+            AssistantSettings()
             Text("Permissions", fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Permissions(access)
             Panel { UpdatePreference() }
@@ -63,6 +64,7 @@ fun ModeSettings(connection: Connection) {
         else when (connection.provider) {
             Provider.LOCAL -> Body("Speech stays on this phone. Try “Open Clock” or “Go home”.")
             Provider.OPENAI, Provider.GEMINI -> ApiSettings(connection)
+            Provider.COMPAT -> CompatSettings(connection)
         }
         if (connection.busy) {
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp))
@@ -88,7 +90,7 @@ private fun ApiSettings(connection: Connection) {
             Text("Speak replies", Modifier.weight(1f), fontWeight = FontWeight.Medium)
             Switch(connection.speak, onCheckedChange = connection.setSpeak)
         }
-        Text("Nimbus stays quiet during actions. Muting playback does not reduce audio charges.",
+        Text("On by default for hands-free use. Muting playback does not reduce audio charges.",
             color = Subtle, fontSize = 13.sp)
     }
     if (!openAI || connection.mode.openAi == OpenAiVoice.REALTIME) {

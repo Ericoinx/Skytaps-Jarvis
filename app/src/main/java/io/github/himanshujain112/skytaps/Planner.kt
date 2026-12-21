@@ -9,9 +9,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 
 enum class Provider(val title: String) {
-    LOCAL("Local"), OPENAI("OpenAI"), GEMINI("Gemini");
+    LOCAL("Local"), OPENAI("OpenAI"), GEMINI("Gemini"),
+    /** Any OpenAI-compatible Chat Completions endpoint the user configures (base URL, key, model). */
+    COMPAT("Custom");
 
-    val usesApiKey get() = this == OPENAI || this == GEMINI
+    val usesApiKey get() = this == OPENAI || this == GEMINI || this == COMPAT
     val streamsAudio get() = this == OPENAI || this == GEMINI
 }
 
@@ -23,6 +25,23 @@ enum class GeminiVision(val title: String, val model: String?) {
     CONTROLS("Live tools only", null),
     FLASH("Computer Use · Flash", "gemini-3.8-flash"),
     LITE("Computer Use · Flash-Lite", "gemini-3.5-flash-lite")
+}
+
+/** Speech language sent to Gemini Live. AUTO omits it so Gemini follows the language the user speaks. */
+enum class SpeechLanguage(val title: String, val code: String?) {
+    AUTO("Automatic (follow my voice)", null),
+    PERSIAN("فارسی · Persian", "fa-IR"),
+    ENGLISH_US("English (US)", "en-US"),
+    ENGLISH_IN("English (India)", "en-IN"),
+    DEVICE("Phone language", null);
+
+    fun resolve(): String? = if (this == DEVICE) java.util.Locale.getDefault().toLanguageTag() else code
+}
+
+/** Live screen video (MediaProjection) capture rate. */
+internal object VideoRate {
+    const val DEFAULT_FPS = 10
+    val choices = listOf(1, 2, 5, 10, 15, 30)
 }
 
 enum class OpenAiVoice(val title: String, val model: String) {
@@ -54,12 +73,64 @@ class Planner(private val app: Skytaps) {
     val mode = currentMode.asStateFlow()
     private val selection = MutableStateFlow(currentMode.value.provider)
     val selected = selection.asStateFlow()
-    private val speech = MutableStateFlow(preferences.getBoolean("gemini-speak", false))
+    // Hands-free by default: replies are spoken.
+    private val speech = MutableStateFlow(preferences.getBoolean("gemini-speak", true))
     val geminiSpeak = speech.asStateFlow()
     private val vision = MutableStateFlow(GeminiVision.entries.firstOrNull {
         it.name == preferences.getString("gemini-vision", null)
-    } ?: GeminiVision.CONTROLS)
+    } ?: GeminiVision.FLASH)
     val geminiVision = vision.asStateFlow()
+
+    private val language = MutableStateFlow(SpeechLanguage.entries.firstOrNull {
+        it.name == preferences.getString("speech-language", null)
+    } ?: SpeechLanguage.AUTO)
+    val speechLanguage = language.asStateFlow()
+    fun chooseLanguage(value: SpeechLanguage) {
+        if (value != language.value) ListeningService.stop()
+        preferences.edit { putString("speech-language", value.name) }
+        language.value = value
+    }
+
+    // Captions (transcripts and text replies on the floating bubble). On by default so the look is unchanged.
+    private val subtitles = MutableStateFlow(preferences.getBoolean("captions", true))
+    val captions = subtitles.asStateFlow()
+    fun showCaptions(value: Boolean) {
+        preferences.edit { putBoolean("captions", value) }
+        subtitles.value = value
+    }
+
+    /** Optional model overrides. Blank uses the built-in default. */
+    private val liveModelName = MutableStateFlow(preferences.getString("live-model", "").orEmpty())
+    val liveModel = liveModelName.asStateFlow()
+    private val visionModelName = MutableStateFlow(preferences.getString("vision-model", "").orEmpty())
+    val visionModel = visionModelName.asStateFlow()
+    fun setModels(live: String, vision: String) {
+        val cleanLive = live.trim().take(120).filter { it.isLetterOrDigit() || it in "-._/" }
+        val cleanVision = vision.trim().take(120).filter { it.isLetterOrDigit() || it in "-._/" }
+        if (cleanLive != liveModelName.value || cleanVision != visionModelName.value) ListeningService.stop()
+        preferences.edit { putString("live-model", cleanLive); putString("vision-model", cleanVision) }
+        liveModelName.value = cleanLive
+        visionModelName.value = cleanVision
+    }
+
+    /** Live screen video through Android's screen-share consent, captured on device at up to 30 fps. */
+    private val video = MutableStateFlow(preferences.getBoolean("live-video", true))
+    val liveVideo = video.asStateFlow()
+    fun setLiveVideo(value: Boolean) {
+        preferences.edit { putBoolean("live-video", value) }
+        video.value = value
+    }
+    private val fps = MutableStateFlow(preferences.getInt("video-fps", VideoRate.DEFAULT_FPS).coerceIn(1, 30))
+    val videoFps = fps.asStateFlow()
+    fun setVideoFps(value: Int) {
+        val clean = value.coerceIn(1, 30)
+        preferences.edit { putInt("video-fps", clean) }
+        fps.value = clean
+        io.github.himanshujain112.skytaps.control.FrameHub.setFps(clean)
+    }
+    /** True when the next session should ask for screen-share consent and stream live video frames. */
+    fun wantsVideo() = video.value && images.value && currentMode.value != Mode.SKYDIVE &&
+        selection.value != Provider.LOCAL
 
     fun speak(value: Boolean) {
         preferences.edit { putBoolean("gemini-speak", value) }
@@ -85,8 +156,10 @@ class Planner(private val app: Skytaps) {
         }
         else -> selection.value.name
     }
-    private fun allowedImages() = preferences.getBoolean("images-${profileId()}", false) &&
-        (selection.value == Provider.GEMINI ||
+    // Screen images are on by default for Gemini so it can see what accessibility labels miss.
+    private fun allowedImages() = preferences.getBoolean("images-${profileId()}",
+        selection.value == Provider.GEMINI || selection.value == Provider.COMPAT) &&
+        (selection.value == Provider.GEMINI || selection.value == Provider.COMPAT ||
             selection.value == Provider.OPENAI && voice.value == OpenAiVoice.REALTIME)
 
     fun shareImages(value: Boolean) {
@@ -132,6 +205,7 @@ class Planner(private val app: Skytaps) {
             Provider.LOCAL -> throw UserNotice("Try “Open Clock”, “Scroll down” or “Tap” followed by a label. Connect a provider for other tasks.")
             Provider.OPENAI -> app.chat.planWithKey(body)
             Provider.GEMINI -> app.gemini.plan(body)
+            Provider.COMPAT -> throw UserNotice("Try the command again.")
         }
     }
 }

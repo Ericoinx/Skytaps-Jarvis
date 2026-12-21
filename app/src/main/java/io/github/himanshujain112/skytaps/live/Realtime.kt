@@ -20,21 +20,58 @@ internal interface RealtimeEvents {
     fun playback(pcm: ByteArray)
     fun interrupt()
     suspend fun phone(arguments: JSONObject): String
+    suspend fun memory(arguments: JSONObject): String = JSONObject().put("error", "Memory is off.").toString()
+}
+
+/** On-device long-term memory. Facts stay encrypted on this phone and are never sent anywhere else
+ * except as part of the live session's instructions or a recall result. */
+internal object MemoryTool {
+    const val NAME = "memory"
+    val actions = listOf("remember", "recall", "forget", "forget_all")
+    const val description = "Save, look up or delete durable facts about the user, stored encrypted on this phone."
+    val instructions = """
+        You have a memory tool that keeps facts on this phone across sessions. When the user says something
+        like "remember that …", "یادت باشه …" or "به خاطر بسپار …", call memory with action remember and a short,
+        self-contained fact in the user's language. You may also remember clearly useful lasting preferences the
+        user states. Use recall to look something up. When the user asks you to forget something call forget
+        with words from it; for "forget everything" or "همه چیز رو فراموش کن" call forget_all. Never store
+        passwords, codes, card numbers or other secrets. Facts listed below under Memory were saved earlier.
+    """.trimIndent()
+
+    fun schema(): JSONObject {
+        fun field(type: String, description: String) = JSONObject().put("type", type).put("description", description)
+        val fields = JSONObject()
+            .put("action", field("string", "One memory operation").put("enum", JSONArray(actions)))
+            .put("text", field("string", "The fact to remember, or words to recall or forget."))
+        return JSONObject().put("type", "object").put("properties", fields)
+            .put("required", JSONArray(listOf("action"))).put("additionalProperties", false)
+    }
 }
 
 internal object PhoneTool {
     const val NAME = "phone"
     val actions = listOf("observe", "tap", "type", "search", "up", "down", "launch", "back", "home",
-        "scroll_until", "new_tab", "long_press", "wait", "recents", "notifications", "quick_settings", "close_shade")
+        "scroll_until", "new_tab", "long_press", "wait", "recents", "notifications", "quick_settings", "close_shade",
+        "drag", "custom_action", "confirm", "watch")
     const val description = "Observe Android controls or perform one action on the latest observed screen."
     val instructions = """
-        You are Nimbus on an Android phone. Always speak English, even if screen text is in another language.
+        You are Nimbus on an Android phone. The user is fully hands-free: they cannot touch or read the screen,
+        so everything happens by voice. Always reply in the language the user is speaking (for example Persian/Farsi
+        when they speak Persian), even if screen text is in another language. Requests in any language are equally
+        valid phone commands; translate them to the right phone actions yourself.
         For phone commands, call the phone tool before speaking. You can operate this device with that tool.
-        Give one short English response after verifying the user's goal. Do not narrate plans or individual taps.
+        Keep speech minimal: say nothing while working, never announce plans, steps or taps, and never repeat a
+        confirmation. When the whole request is finished, say ONE short sentence with the result in the user's
+        language. Ask a short question only when you truly cannot continue without the answer.
+        Never ask the user to tap, type or read anything.
+        Long requests can span several apps (for example: open one app, find something, share it, then open another
+        app and do more). Keep the whole request in mind across app switches and keep working until every part is
+        verified; do not stop after the first app. Use watch with a short description in text to wait until a
+        described moment appears on screen (for example in a playing video) and pause it there.
         Answer questions directly. Never claim to have acted without a verified result.
         Use notifications to pull down the status bar, quick_settings for its tiles and close_shade to close it.
-        Never read or interact with notifications. The phone handles taking photos and asks for on-device
-        confirmation before deleting its own capture. Never choose a gallery item to delete by guessing.
+        Never read or interact with notifications. The phone handles taking photos. Never choose a gallery
+        item to delete by guessing.
         For a direct request to open an app call launch immediately with just its name. Never navigate
         the launcher by tapping icons. For a first navigation or scroll, call home, back, recents, new_tab,
         down, up or scroll_until directly. Only use new_tab in Chrome.
@@ -59,10 +96,19 @@ internal object PhoneTool {
         For "scroll to the footer" call scroll_until once with text "footer". Use new_tab in Chrome.
         Choose the main vertical scroll region, not a carousel. Use wait if a result is still loading.
         Refer to the user's last goal and verified actions for follow-ups and corrections.
-        Mark sensitive=true for anything consequential, including sending, purchasing, publishing, deleting or
-        changing accounts. The phone checks the user's request and handles approvals itself.
-        Do not ask for additional verbal approval for routine messaging. Never echo a message as sent
-        without a successful phone result. Typing a draft does not mean it was sent.
+        Ordinary device actions such as deleting or removing a widget, icon, file, alarm or note, clearing,
+        dismissing or uninstalling are NOT sensitive: just do them. Mark sensitive=true only for truly serious
+        actions: payments, purchases or money transfers, sending or posting messages to other people, account or
+        security changes, or a factory reset. The phone decides when approval is needed.
+        When a phone result has confirmationRequired, ask the user that question out loud, briefly, in their
+        language, then wait for their spoken answer. If they clearly agree (for example yes, ok, بله, آره, باشه),
+        call phone with action confirm. If they decline, do not call the tool and say it was cancelled.
+        Never confirm on the user's behalf. Never echo a message as sent without a successful phone result.
+        Typing a draft does not mean it was sent.
+        To remove a home screen widget or icon, observe first: if the control lists an "actions" entry such as
+        Remove, call custom_action with that target and the action name in text. Otherwise long_press it and
+        then tap Remove in the menu, or drag it onto the Remove target with drag (target and destination ids).
+        long_press works on any listed control. Keep going until the whole request is verified.
         Never handle credentials or permission prompts. Stop on a blocked, denied, cancelled or unverified result.
         Do not repeat failed actions. When interrupted, stop pending actions and interpret the correction in context.
     """.trimIndent()
@@ -73,8 +119,9 @@ internal object PhoneTool {
         val action = field("string", "One action only").put("enum", JSONArray(actions))
         val fields = JSONObject().put("action", action)
             .put("revision", field("integer", "Latest observation revision. Required except for observe, direct launch or first navigation or scroll."))
-            .put("target", field("integer", "Control id for tap, long_press, type, search, up or down."))
-            .put("text", field("string", "App name for launch, text for type, query for search or label/top/bottom/footer for scroll_until."))
+            .put("target", field("integer", "Control id for tap, long_press, drag, custom_action, type, search, up or down."))
+            .put("destination", field("integer", "Control id to drop onto for drag."))
+            .put("text", field("string", "App name for launch, text for type, query for search, label/top/bottom/footer for scroll_until, the action name for custom_action or the moment to wait for with watch."))
             .put("sensitive", field("boolean", "True for any action needing confirmation."))
         return JSONObject().put("type", "object").put("properties", fields)
             .put("required", JSONArray(listOf("action"))).put("additionalProperties", false)

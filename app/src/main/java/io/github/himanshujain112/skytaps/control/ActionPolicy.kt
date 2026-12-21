@@ -22,19 +22,25 @@ private val blocked = terms(
     "pass ?(?:word|code|key|phrase)s?", "m?pin", "otp", "one time (?:password|code|pin)",
     "(?:verification|security|recovery|backup|authentication|login|sms) code", "cvv", "cvc",
     "2fa", "two factor", "authenticator", "credentials?", "(?:secret|api) key", "seed phrase",
-    "log ?in", "sign ?in", "biometric", "fingerprint", "unlock",
-    "permissions?", "allow", "deny", "grant", "while using the app", "only this time"
+    "log ?in", "sign ?in", "biometric", "fingerprint", "unlock"
 )
+// Permission and install prompts are no longer touch-only: they are asked and answered by voice.
+private val permissionTerms = terms("permissions?", "allow", "deny", "grant", "while using the app", "only this time")
 private val protectedApp = terms("permissioncontroller", "permission controller", "packageinstaller")
+// Only truly serious actions ask first (by voice in live sessions): money, messages to other people,
+// account or security changes and factory resets. Ordinary device actions such as deleting a widget,
+// removing an icon, clearing a list or dismissing a card run without asking.
 private val consequential = terms(
+    // Sending or publishing to other people.
     "send", "resend", "post", "repost", "publish", "share", "forward", "reply all", "upload", "invite",
+    // Money.
     "pay", "make payment", "purchase", "buy", "check ?out", "place order", "order now", "subscribe",
-    "transfer", "withdraw", "deposit", "refund", "book now", "top up", "recharge", "donate",
-    "delete", "remove", "erase", "discard", "trash", "wipe", "uninstall", "overwrite",
-    "clear (?:all|data|storage|history|chat|messages)", "(?:factory|hard) reset", "reset (?:all|device)",
-    "submit", "authori[sz]e", "approve", "confirm", "unsubscribe", "cancel (?:order|subscription)",
-    "sign ?(?:out|up)", "log ?out", "(?:create|add|change|close|deactivate|disable) account",
-    "change (?:email|phone|address)", "save (?:profile|changes)"
+    "transfer", "withdraw", "deposit", "refund", "book now", "top up", "recharge", "donate", "authori[sz]e",
+    "unsubscribe", "cancel (?:order|subscription)",
+    // Accounts, security and device resets.
+    "(?:factory|hard) reset", "reset (?:all|device|phone)", "erase all (?:data|content)", "wipe (?:data|device|phone)",
+    "sign ?(?:out|up)", "log ?out", "(?:create|add|change|close|delete|deactivate|disable|remove) account",
+    "change (?:email|phone|address|password)"
 )
 private val sensitiveField = terms(
     "amount", "recipient", "payee", "beneficiary", "account (?:number|no)", "iban", "upi",
@@ -43,8 +49,8 @@ private val sensitiveField = terms(
 )
 private val riskyContext = terms(
     "payments?", "transaction", "billing", "bank", "banking", "wallet", "paypal", "phonepe", "paytm",
-    "deletion", "cannot be undone", "permanently", "subscription", "edit profile", "account settings",
-    "privacy", "private account", "public profile", "location sharing"
+    "subscription", "edit profile", "account settings", "privacy", "private account", "public profile",
+    "location sharing", "factory reset"
 )
 private val ambiguous = setOf(
     "", "button", "yes", "ok", "okay", "continue", "proceed", "next", "done", "save", "apply",
@@ -73,12 +79,19 @@ internal fun liveDecision(step: Step, screen: Screen, geminiLive: Boolean): Deci
 
 internal fun decide(step: Step, screen: Screen, modelSensitive: Boolean = step.sensitive): Decision {
     val ordinary = if (modelSensitive) Decision.REVIEW else Decision.RUN
-    if (step.kind !in setOf(Kind.TAP, Kind.TYPE, Kind.LONG_PRESS)) return ordinary
+    if (step.kind !in setOf(Kind.TAP, Kind.TYPE, Kind.LONG_PRESS, Kind.DRAG, Kind.CUSTOM_ACTION)) return ordinary
     val item = screen.items.getOrNull(step.target) ?: return Decision.BLOCK
     val target = item.evidence()
     val app = words(screen.app)
-    if (protectedApp.containsMatchIn(app) || blocked.containsMatchIn(target)) return Decision.BLOCK
-    if (step.kind == Kind.LONG_PRESS) return Decision.REVIEW
+    if (blocked.containsMatchIn(target)) return Decision.BLOCK
+    if (protectedApp.containsMatchIn(app) || permissionTerms.containsMatchIn(target)) return Decision.REVIEW
+    // Holding or dragging an item only opens menus or moves it; the follow-up choice is checked on its own.
+    if (step.kind == Kind.LONG_PRESS || step.kind == Kind.DRAG) return ordinary
+    if (step.kind == Kind.CUSTOM_ACTION) {
+        val action = words(step.text)
+        if (blocked.containsMatchIn(action)) return Decision.BLOCK
+        return if (consequential.containsMatchIn(action)) Decision.REVIEW else ordinary
+    }
     if (step.kind == Kind.TAP && item.label.isBlank() && item.viewId.isBlank()) return Decision.REVIEW
 
     val label = words(item.label)
@@ -95,6 +108,7 @@ internal fun decide(step: Step, screen: Screen, modelSensitive: Boolean = step.s
         .filter { !it.clickable || it.editable }
         .joinToString(" | ") { it.evidence() }
     if (blocked.containsMatchIn(context)) return Decision.BLOCK
+    if (permissionTerms.containsMatchIn(context)) return Decision.REVIEW
     if (item.editable && step.kind == Kind.TAP) return ordinary
     if (riskyContext.containsMatchIn("$app | $target | $context")) return Decision.REVIEW
     if (!item.editable && consequential.containsMatchIn("$target | $context")) return Decision.REVIEW

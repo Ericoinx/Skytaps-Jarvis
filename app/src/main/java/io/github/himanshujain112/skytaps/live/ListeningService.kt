@@ -39,8 +39,13 @@ class ListeningService : Service() {
         private val started = MutableStateFlow(false)
         val active = started.asStateFlow()
 
-        fun start(context: Context) {
-            ContextCompat.startForegroundService(context, Intent(context, ListeningService::class.java))
+        private const val PROJECTION = "projection"
+
+        /** [projection] is the screen-share consent result, when live screen video was allowed. */
+        fun start(context: Context, projection: Intent? = null) {
+            val intent = Intent(context, ListeningService::class.java)
+            if (projection != null) intent.putExtra(PROJECTION, projection)
+            ContextCompat.startForegroundService(context, intent)
         }
 
         fun stop() { running?.finishSession() }
@@ -53,6 +58,7 @@ class ListeningService : Service() {
     private val paused = MutableStateFlow(false)
     private var buffered = ""
     private var submit: Job? = null
+    private val sessionStart = System.currentTimeMillis()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -84,6 +90,7 @@ class ListeningService : Service() {
             val notice = NotificationCompat.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_mic).setContentTitle("Skytaps live listening")
                 .setContentText(when {
+                    provider == Provider.COMPAT -> "Requests go to your custom provider"
                     images -> "Audio and screen images go to ${provider.title}"
                     cloud -> "Microphone audio goes to ${provider.title}"
                     else -> "Speech is recognized on this phone"
@@ -91,8 +98,11 @@ class ListeningService : Service() {
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setOngoing(true)
                 .addAction(R.drawable.ic_stop, "Stop listening", stop).build()
-            ServiceCompat.startForeground(this, 31, notice,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            val projection = androidx.core.content.IntentCompat.getParcelableExtra(intent, PROJECTION, Intent::class.java)
+            ServiceCompat.startForeground(this, 31, notice, if (projection != null)
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                else ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            if (projection != null) startVideo(app, projection)
         } catch (_: RuntimeException) {
             Toast.makeText(this, "Check microphone and Accessibility access, then try again.", Toast.LENGTH_LONG).show()
             stopSelf()
@@ -110,6 +120,18 @@ class ListeningService : Service() {
         return START_NOT_STICKY
     }
 
+    /** Live screen video: capture continuously on device; keyframes feed the model (see FrameHub). */
+    private fun startVideo(app: Skytaps, projection: Intent) {
+        try {
+            val manager = getSystemService(android.media.projection.MediaProjectionManager::class.java)
+            val media = manager.getMediaProjection(Activity.RESULT_OK, projection) ?: return
+            io.github.himanshujain112.skytaps.control.FrameHub.start(this, media, app.planner.videoFps.value)
+            voiceTrace("live video started")
+        } catch (e: RuntimeException) {
+            voiceTrace("live video unavailable ${e.javaClass.simpleName}")
+        }
+    }
+
     private fun setPaused(value: Boolean) {
         if (paused.value == value) return
         val phone = PhoneService.current.value ?: return finishSession()
@@ -125,6 +147,11 @@ class ListeningService : Service() {
         val ready = { voiceTrace("local decoder ready"); phone.listening("") }
         val transcript = { text: String, final: Boolean -> hear(phone, text, final) }
         try {
+            if (provider == Provider.COMPAT) {
+                phoneVoice(app, phone)
+                finishSession("Listening ended.")
+                return
+            }
             // Keep a short, memory-only lead-in while the model loads or the socket connects.
             val rate = if (provider == Provider.OPENAI) 24_000 else SAMPLE_RATE
             coroutineScope {
@@ -153,10 +180,19 @@ class ListeningService : Service() {
 
     private suspend fun converse(app: Skytaps, service: PhoneService, provider: Provider, images: Boolean, audio: Flow<ByteArray>) =
         coroutineScope {
+            val memoryOn = app.memory.enabled.value
             val engine = when (provider) {
-                Provider.GEMINI -> GeminiLive(app.gemini.apiKey(), app.planner.geminiVoice.value == GeminiVoice.DUPLEX) { code ->
-                    voiceTrace("Gemini connection closed ${code ?: "transport"}")
-                }
+                Provider.GEMINI -> GeminiLive(app.gemini.apiKey(), app.planner.geminiVoice.value == GeminiVoice.DUPLEX,
+                    onFailureCode = { code -> voiceTrace("Gemini connection closed ${code ?: "transport"}") },
+                    config = LiveConfig(
+                        model = app.planner.liveModel.value.ifBlank { GeminiLive.DEFAULT_MODEL },
+                        languageCode = app.planner.speechLanguage.value.resolve(),
+                        instructions = sessionInstructions(app, memoryOn),
+                        memory = memoryOn,
+                        // Continue the same Gemini conversation after a pause or a short stop.
+                        resumeHandle = app.freshHandle(),
+                        onHandle = app::rememberHandle
+                    ))
                 Provider.OPENAI -> when (app.planner.openAiVoice.value) {
                     OpenAiVoice.REALTIME -> OpenAiRealtime(app.chat.apiKey())
                     OpenAiVoice.LIVE -> GptLive(app.chat.apiKey())
@@ -166,6 +202,7 @@ class ListeningService : Service() {
             val playback = VoicePlayback(this)
             val events = object : RealtimeEvents {
                 private var answering = false
+                private var lastReply = ""
                 override fun ready() {
                     voiceTrace("voice connection ready")
                     service.listening("")
@@ -179,15 +216,21 @@ class ListeningService : Service() {
                     voiceTrace("voice session resumed")
                     service.listening("Reconnected. Listening…")
                 }
-                override fun turnComplete() = service.responseEnded()
+                override fun turnComplete() {
+                    if (lastReply.isNotBlank()) app.memory.recent.add(user = false, text = lastReply)
+                    lastReply = ""
+                    service.responseEnded()
+                }
                 override fun speechStarted() = service.speechStarted()
                 override fun reply(text: String) {
                     if (!answering) voiceTrace("assistant speaking")
                     answering = true
+                    lastReply = text
                     service.answer(text)
                 }
                 override fun playback(pcm: ByteArray) {
-                    if (provider != Provider.GEMINI || app.planner.geminiSpeak.value && !service.awaitingAction)
+                    // Hands-free: speak replies, results and approval questions; stay quiet only while acting.
+                    if (provider != Provider.GEMINI || app.planner.geminiSpeak.value && !service.speechMuted)
                         playback.submit(pcm)
                 }
                 override fun interrupt() {
@@ -210,6 +253,7 @@ class ListeningService : Service() {
                 }
 
                 override suspend fun phone(arguments: JSONObject) = service.tool(arguments)
+                override suspend fun memory(arguments: JSONObject) = app.memory.handle(arguments)
             }
             try {
                 engine.run(audio, if (images) service.frames() else emptyFlow(), events)
@@ -217,6 +261,39 @@ class ListeningService : Service() {
                 playback.close()
             }
         }
+
+    /** The phone tool instructions plus long-term memory and the last minutes of conversation. */
+    private suspend fun sessionInstructions(app: Skytaps, memoryOn: Boolean): String {
+        val parts = mutableListOf(PhoneTool.instructions)
+        if (app.planner.images.value) parts += Notes.SCREEN_IMAGES_NOTE
+        if (memoryOn) {
+            parts += MemoryTool.instructions
+            app.memory.prompt().takeIf { it.isNotBlank() }?.let { parts += it }
+        }
+        val recent = app.memory.recent.recent()
+        if (recent.isNotEmpty()) parts += "Recent conversation on this phone (continue it naturally):\n" +
+            recent.joinToString("\n")
+        return parts.joinToString("\n\n").take(14_000)
+    }
+
+    private object Notes {
+        const val SCREEN_IMAGES_NOTE = "You CAN see the phone screen: live images of it are streamed to you " +
+            "continuously during this session, whenever it changes (only password and protected system screens are skipped). " +
+            "Use the latest image to understand the screen and never say you cannot see it. Use observe for " +
+            "numbered controls before acting; if a control has no label, the phone can still act on it from the image."
+    }
+
+    /** Custom provider: the phone's speech recognizer and text-to-speech, in the user's language. */
+    private suspend fun phoneVoice(app: Skytaps, phone: PhoneService) {
+        val voice = AndroidVoice(this, app.planner.speechLanguage.value.resolve())
+        phone.speaker = { text -> if (running === this && !paused.value) voice.speak(text) }
+        try {
+            voice.run(partial = { hear(phone, it, false) }, final = { hear(phone, it, true) }, ready = { voiceTrace("phone recognizer ready"); phone.listening("") })
+        } finally {
+            phone.speaker = null
+            voice.close()
+        }
+    }
 
     private fun hear(phone: PhoneService, text: String, final: Boolean) {
         if (running !== this || paused.value) return
@@ -307,7 +384,12 @@ class ListeningService : Service() {
             running = null
             started.value = false
             scope.cancel()
+            // Keep a short note of this session in on-device memory (if memory is on).
+            val app = application as Skytaps
+            val summary = app.memory.recent.summary(sessionStart)
+            if (summary.isNotBlank()) CoroutineScope(Dispatchers.IO).launch { app.memory.saveSession(summary) }
             PhoneService.current.value?.liveEnded(message)
+            io.github.himanshujain112.skytaps.control.FrameHub.stop()
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

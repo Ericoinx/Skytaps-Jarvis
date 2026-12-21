@@ -226,7 +226,8 @@ fun LiveConsent(
                 Text(when (provider) {
                     Provider.LOCAL -> "Nimbus listens continuously in English and runs matching commands on this phone. Audio stays on your device."
                     Provider.OPENAI -> "${connection.mode.title} streams microphone audio to OpenAI and speaks back. Phone actions use screen labels. API charges apply."
-                    Provider.GEMINI -> "${connection.mode.title} streams microphone audio and screen labels to Google. Nimbus shows English replies. Gemini can retain session context for reconnection. API charges apply."
+                    Provider.COMPAT -> "Nimbus hears you through the phone's speech recognizer and speaks replies. Requests, screen labels and screenshots go to your custom provider. API charges may apply."
+                    Provider.GEMINI -> "${connection.mode.title} streams microphone audio and screen labels to Google. Nimbus replies in the language you speak. Gemini can retain session context for reconnection. API charges apply."
                 })
                 if (connection.mode.openAi == OpenAiVoice.LIVE)
                     Text("Phone actions use a separate Responses model. Both models can incur charges.")
@@ -237,7 +238,7 @@ fun LiveConsent(
                     Text("Duplex listens while speaking. Connected time, including silence, and reasoning can be billed. Tap Nimbus to end the session.")
                 if (provider == Provider.GEMINI && connection.images && connection.vision.model != null)
                     Text("${connection.vision.title} also receives eligible screenshots and commands to plan actions. This can incur additional charges.")
-                Text("Nearby voices can start tasks. Routine actions run automatically. Tap Nimbus to review sensitive actions or stop. Say “stop listening” to end the session.")
+                Text("Nearby voices can start tasks. Routine actions run automatically. Nimbus asks by voice before payments, messages or account changes. Say “stop listening” to end the session.")
                 if (needsModel && progress == null) Text("Download the Vosk English model once (40 MB).")
                 if (progress != null) {
                     LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())

@@ -36,10 +36,11 @@ class ModeTest {
         assertEquals(Mode.LOCAL, Mode.restore("GEMINI", OpenAiVoice.REALTIME, "COMMANDS", false))
         assertEquals(Mode.SKYDIVE, Mode.restore("LOCAL", OpenAiVoice.REALTIME, "COMMANDS", true))
         assertEquals(Mode.GEMINI_LIVE, Mode.restore("GEMINI", OpenAiVoice.REALTIME, null, false))
+        assertEquals(Mode.COMPAT, Mode.restore("COMPAT", OpenAiVoice.REALTIME, null, false))
     }
 
     @Test fun thePickerOffersSupportedModesWithoutExperimentalTransports() {
-        assertEquals(listOf(Mode.SKYDIVE, Mode.GEMINI_LIVE, Mode.REALTIME, Mode.LOCAL), Mode.available)
+        assertEquals(listOf(Mode.SKYDIVE, Mode.GEMINI_LIVE, Mode.REALTIME, Mode.LOCAL, Mode.COMPAT), Mode.available)
         assertEquals(setOf(Mode.GPT_LIVE, Mode.DUPLEX), Mode.entries.toSet() - Mode.available.toSet())
         assertEquals(Mode.entries.size, Mode.entries.distinctBy { it.title }.size)
     }

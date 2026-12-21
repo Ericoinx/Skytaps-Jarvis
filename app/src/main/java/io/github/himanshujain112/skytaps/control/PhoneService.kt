@@ -1,6 +1,8 @@
 package io.github.himanshujain112.skytaps.control
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
 import android.accessibilityservice.InputMethod
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
@@ -29,6 +31,7 @@ import io.github.himanshujain112.skytaps.gemini.computerStep
 import io.github.himanshujain112.skytaps.skydive.SkydiveService
 import io.github.himanshujain112.skytaps.skydive.Typist
 import kotlinx.coroutines.*
+import kotlin.coroutines.resume
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -39,12 +42,77 @@ class PhoneService : AccessibilityService() {
     companion object {
         private val service = MutableStateFlow<PhoneService?>(null)
         val current = service.asStateFlow()
+        /** Steps one request may take, and how long it may run, before Nimbus pauses. */
+        internal const val STEP_BUDGET = 40
+        internal const val TASK_MILLIS = 600_000L
+        /** Longest time to watch the screen for a described moment, and the pause between checks. */
+        internal const val WATCH_MILLIS = 240_000L
+        internal const val WATCH_INTERVAL = 2_000L
+        internal const val WATCH_LIVE_INTERVAL = 900L
+        internal const val WATCH_CHECKS = 150
+    }
+
+    /** A reviewed action that runs only after a spoken yes on the same screen. */
+    private class VoiceApproval(val screen: Screen, val step: Step, val prompt: String, val until: Long) {
+        val expired get() = SystemClock.elapsedRealtime() > until
+        fun matches(now: Screen) = now.app == screen.app && now.window == screen.window &&
+            now.items.getOrNull(step.target) == screen.items.getOrNull(step.target)
+    }
+    internal class VoiceApprovalNeeded(val prompt: String) : Exception()
+
+    private fun approvalResult(needed: VoiceApprovalNeeded): JSONObject {
+        handled = true
+        voiceTrace("voice approval requested")
+        return JSONObject().put("confirmationRequired", true).put("question", needed.prompt)
+            .put("next", "Ask the user this question out loud in their language, then wait for their spoken answer. " +
+                "If they agree, call phone with action confirm. Do not confirm for them.")
+    }
+
+    private suspend fun performApproved(pending: VoiceApproval, guard: () -> Unit): String {
+        voiceApproval = null
+        guard()
+        val page = readScreen().view
+        if (!pending.matches(page)) throw UserNotice("The screen changed, so I didn't do it. Please ask again.")
+        approvedStep = pending
+        try {
+            val after = act(page, pending.step, guard)
+            conversation.remember(after.app, pending.step, page)
+            if (pending.step.kind == Kind.TAP) conversation.picked(page, pending.step.target, after)
+            return verifiedAction(pending.step)
+        } finally {
+            approvedStep = null
+        }
+    }
+
+    private fun runApproved(pending: VoiceApproval) {
+        actionRequest = true
+        val epoch = turn.epoch
+        directTask = scope.async {
+            val guard = { turn.check(epoch) }
+            try {
+                val summary = withTimeout(TASK_MILLIS) { performApproved(pending, guard) }
+                guard()
+                handled = true
+                result(summary)
+                JSONObject().put("completed", true).put("result", summary)
+            } catch (needed: VoiceApprovalNeeded) {
+                approvalResult(needed)
+            } catch (_: TimeoutCancellationException) {
+                interruptResult("Action timed out.")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                interruptResult((error as? UserNotice)?.message ?: "Couldn’t verify the request. Check the phone.")
+            }
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var task: Job? = null
-    private val overlay by lazy { FloatingControls(this) }
-    private val planner get() = (application as Skytaps).planner
+    private val overlay by lazy {
+        FloatingControls(this) { planner.captions.value || planner.selected.value == Provider.LOCAL }
+    }
+    internal val planner get() = (application as Skytaps).planner
     private val live get() = ListeningService.active.value
     private var clearMessage: Job? = null
     private val turn = PhoneTurn(SystemClock::elapsedRealtime)
@@ -70,8 +138,75 @@ class PhoneService : AccessibilityService() {
     private var actionRequest = false
     private var directKind: Kind? = null
     private var handled = false
+    /** A serious action waiting for the user's spoken yes. Survives provider interruptions. */
+    private var voiceApproval: VoiceApproval? = null
+    private var approvedStep: VoiceApproval? = null
+    private var spokeSinceQuestion = false
     internal var visualPlanning = false
         private set
+    /** The request the Custom provider is working on, kept while it waits for a spoken answer. */
+    internal var compatGoal: String? = null
+    /** Speaks results for providers without their own voice (Custom provider). Set by the live session. */
+    internal var speaker: ((String) -> Unit)? = null
+
+    internal fun overlayBusy(text: String) = overlay.busy(text, ::stop)
+
+    /** Asks a review question out loud outside live sessions; a spoken yes or no completes [answer]. */
+    private fun askByVoice(question: String, answer: CompletableDeferred<Boolean>): Job = scope.launch {
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) return@launch
+        val voice = io.github.himanshujain112.skytaps.live.AndroidVoice(this@PhoneService, planner.speechLanguage.value.resolve())
+        try {
+            repeat(2) {
+                val heard = voice.askOnce(if (it == 0) "$question Say yes or no." else "Yes or no?") ?: return@repeat
+                when {
+                    isAffirmative(heard) -> { answer.complete(true); return@launch }
+                    isNegative(heard) -> { answer.complete(false); return@launch }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The buttons still work.
+        } finally {
+            voice.close()
+        }
+    }
+    /** A short message on the floating Nimbus (spoken too when a voice is attached). */
+    internal fun announce(text: String) = result(text)
+    internal fun pendingQuestion(): String? = voiceApproval?.takeUnless { it.expired }?.prompt
+    internal suspend fun confirmPending(guard: () -> Unit): String {
+        val pending = voiceApproval?.takeUnless { it.expired } ?: throw UserNotice("Nothing is waiting for confirmation.")
+        if (!spokeSinceQuestion) throw UserNotice("Wait for the user to answer the question out loud.")
+        return performApproved(pending, guard)
+    }
+    internal fun rememberAction(after: Screen, step: Step, before: Screen) {
+        conversation.remember(after.app, step, before)
+        if (step.kind == Kind.TAP) conversation.picked(before, step.target, after)
+    }
+    internal fun checkScreenUnchanged(expected: Screen) {
+        if (readScreen().view != expected) throw UserNotice("The screen changed; look again.")
+    }
+    internal suspend fun launchApp(name: String, guard: () -> Unit): String? =
+        openApp(name, spoken = live, beforeLaunch = guard)?.also { conversation.remember(activePackage, Step(Kind.OPEN, text = it)) }
+    internal suspend fun localStep(step: Step, guard: () -> Unit): String = executeLocal(listOf(step), guard)
+    internal suspend fun swipeAt(x1: Int, y1: Int, x2: Int, y2: Int) {
+        ignoreOwnEventsUntil = SystemClock.uptimeMillis() + 1_200
+        FrameHub.markInput()
+        overlay.point("$x1 $y1 ${x1 + 1} ${y1 + 1}", Kind.DOWN)
+        if (!swipeGesture(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat())) throw UserNotice("The swipe didn’t go through.")
+        delay(350)
+    }
+    internal suspend fun pointGesture(x: Int, y: Int, hold: Boolean) {
+        ignoreOwnEventsUntil = SystemClock.uptimeMillis() + if (hold) 2_000 else 800
+        FrameHub.markInput()
+        overlay.point("$x $y ${x + 1} ${y + 1}", if (hold) Kind.LONG_PRESS else Kind.TAP)
+        val done = if (hold) longPressAt(x.toFloat(), y.toFloat()) else tapAt(x.toFloat(), y.toFloat())
+        if (!done) throw UserNotice("The tap didn’t go through.")
+        delay(300)
+    }
+    /** Mute model audio only while a phone action is executing. Replies, results and approval
+     * questions are spoken so the user never has to read the screen. */
+    internal val speechMuted get() = directTask?.isActive == true || toolLock.isLocked
     internal val awaitingAction get() = directTask?.isActive == true || toolLock.isLocked || review != null ||
         planner.selected.value == Provider.GEMINI && (handled || actionRequest || !nextUtterance)
     internal var loadingResults = false
@@ -109,6 +244,7 @@ class PhoneService : AccessibilityService() {
             event.eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED) chatApproval.clear()
         if (task?.isActive == true || review != null || toolLock.isLocked || (live && turn.active)) {
             voiceTrace("manual takeover event ${event.eventType}")
+            FrameHub.markInput()
             conversation.forgetTargets()
             task?.cancel()
             interruptTools()
@@ -146,8 +282,10 @@ class PhoneService : AccessibilityService() {
     }
 
     fun liveEnded(message: String?) {
+        // Keep the conversation context; it expires on its own after a quiet period.
         chatApproval.clear()
-        conversation.reset()
+        voiceApproval = null
+        approvedStep = null
         photos.clear()
         apps?.cancel()
         apps = null
@@ -162,7 +300,6 @@ class PhoneService : AccessibilityService() {
 
     fun preparingLive() {
         chatApproval.clear()
-        conversation.reset()
         photos.clear()
         apps = scope.async(Dispatchers.IO) { launcherApps() }
         task?.cancel()
@@ -170,8 +307,15 @@ class PhoneService : AccessibilityService() {
         overlay.busy("Starting live listening…", ::stop)
     }
 
+    /** A pause keeps the conversation and short-term context so Resume continues where it left off. */
     fun pauseLive() {
-        liveEnded(null)
+        chatApproval.clear()
+        voiceApproval = null
+        interruptTools()
+        touched = false
+        clearMessage?.cancel()
+        task?.cancel()
+        task = null
         overlay.paused(ListeningService::resume, ::stop)
     }
 
@@ -188,6 +332,7 @@ class PhoneService : AccessibilityService() {
 
     fun cancelAction() {
         chatApproval.clear()
+        voiceApproval = null
         interruptTools()
         task?.cancel()
         task = null
@@ -199,6 +344,7 @@ class PhoneService : AccessibilityService() {
     }
 
     private fun result(message: String) {
+        speaker?.invoke(message)
         if (!live) return overlay.result(message, ::showControls)
         overlay.listening(message, ::stop)
         clearMessage?.cancel()
@@ -223,6 +369,38 @@ class PhoneService : AccessibilityService() {
 
     fun runCommand(command: String) {
         if (confirmingPhoto) return
+        // Local live mode: a spoken yes or no answers the pending approval question.
+        voiceApproval?.takeIf { live }?.let { pending ->
+            val custom = planner.selected.value == Provider.COMPAT
+            voiceApproval = null
+            if (!pending.expired && isAffirmative(command)) {
+                task?.cancel()
+                task = scope.launch {
+                    try {
+                        val goal = compatGoal
+                        result(withTimeout(TASK_MILLIS) {
+                            val done = performApproved(pending) {}
+                            // The Custom provider continues the rest of the request after the approved step.
+                            if (custom && goal != null) agentTurn(goal, {}, resumed = true) else done
+                        })
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (e: Exception) {
+                        result((e as? UserNotice)?.message ?: "Couldn't complete this command safely.")
+                    }
+                }
+                return
+            }
+            if (isNegative(command)) {
+                compatGoal = null
+                return result("Cancelled.")
+            }
+            // Any other short answer: the Custom provider's model judges it and may call confirm.
+            if (custom && !pending.expired && isAnswerLike(command)) {
+                voiceApproval = pending
+                spokeSinceQuestion = true
+            }
+        }
         if (!live) conversation.forgetTargets()
         voiceTrace("command ${localSequence(command)?.firstOrNull()?.kind ?: "unmatched"}")
         touched = false
@@ -234,7 +412,7 @@ class PhoneService : AccessibilityService() {
                 overlay.busy(if (live) command else "Preparing command…", ::stop)
                 // Wait for the keyboard and our translucent activity to release the other app.
                 if (!live) delay(500)
-                result(withTimeout(180_000) { execute(command) })
+                result(withTimeout(TASK_MILLIS) { execute(command) })
             } catch (_: TimeoutCancellationException) {
                 overlay.clearPointer()
                 result("Task timed out.")
@@ -242,6 +420,8 @@ class PhoneService : AccessibilityService() {
                 throw cancelled
             } catch (missing: UnresolvedControl) {
                 result(missing.hint)
+            } catch (needed: VoiceApprovalNeeded) {
+                result("${needed.prompt} Say yes or no.")
             } catch (notice: UserNotice) {
                 voiceTrace("command stopped before completion")
                 overlay.clearPointer()
@@ -300,6 +480,29 @@ class PhoneService : AccessibilityService() {
         listening(text.takeLast(260))
         if (!final) return
         nextUtterance = true
+        (application as Skytaps).memory.recent.add(user = true, text = text)
+        voiceApproval?.let { pending ->
+            if (pending.expired) {
+                voiceApproval = null
+                return@let
+            }
+            when {
+                isAffirmative(text) -> {
+                    voiceTrace("voice approval granted")
+                    spokeSinceQuestion = true
+                    runApproved(pending)
+                    return
+                }
+                isNegative(text) -> {
+                    voiceApproval = null
+                    result("Cancelled.")
+                    return
+                }
+                // Another answer: let the model judge it, and allow its confirm only after this reply.
+                isAnswerLike(text) -> spokeSinceQuestion = true
+                else -> voiceApproval = null
+            }
+        }
         if (planner.mode.value == Mode.GEMINI_LIVE) {
             chatApproval.heard(text) { runCatching { readScreen().view }.getOrNull() }
         }
@@ -326,7 +529,7 @@ class PhoneService : AccessibilityService() {
             var pending = plan
             val track: (List<Step>) -> Unit = { pending = it }
             try {
-                val summary = withTimeout(75_000) {
+                val summary = withTimeout(TASK_MILLIS) {
                     fun canUseVision() = vision.model != null
                     suspend fun performSteps(steps: List<Step>): String = try {
                         executeLocal(steps, guard, track)
@@ -334,18 +537,12 @@ class PhoneService : AccessibilityService() {
                         val remainder = pending.visualRemainder()
                         if (!canUseVision() || remainder == null) throw missing
                         guard()
-                        visualTask(remainder, vision, guard, 8 - (plan.size - pending.size)) ?: throw missing
+                        visualTask(remainder, vision, guard, STEP_BUDGET - (plan.size - pending.size)) ?: throw missing
                     }
                     when {
-                        launch != null -> {
-                            val opened = openApp(launch.name, spoken = true, beforeLaunch = guard)
-                                ?: return@withTimeout null
-                            conversation.remember(activePackage, Step(Kind.OPEN, text = opened))
-                            guard()
-                            visualTask(launch.remaining, vision, guard, 7)
-                                ?: throw RemainingGoal(launch.remaining)
-                        }
-                        !direct || first == null -> if (canUseVision()) visualTask(text, vision, guard) else null
+                        // Long or open-ended requests run as one goal across apps, parts and screens.
+                        launch != null -> runGoal(text, vision, guard)
+                        !direct || first == null -> if (canUseVision()) runGoal(text, vision, guard) else null
                         first.kind == Kind.OPEN -> {
                             val opened = openApp(first.text, spoken = true, beforeLaunch = guard)
                             if (opened == null) {
@@ -376,6 +573,9 @@ class PhoneService : AccessibilityService() {
                 handled = true
                 result(summary)
                 JSONObject().put("completed", true).put("result", summary)
+            } catch (needed: VoiceApprovalNeeded) {
+                guard()
+                approvalResult(needed)
             } catch (goal: RemainingGoal) {
                 guard()
                 JSONObject().put("pendingIndex", 1).put("pendingApp", activePackage).put("followUp", goal.text)
@@ -407,14 +607,110 @@ class PhoneService : AccessibilityService() {
 
     private class RemainingGoal(val text: String) : Exception()
 
-    private suspend fun visualTask(goal: String, choice: GeminiVision, guard: () -> Unit, budget: Int = 8): String? {
+    /** Runs a whole spoken request part by part, keeping its state across app switches. */
+    private suspend fun runGoal(text: String, choice: GeminiVision, guard: () -> Unit): String {
+        val plan = TaskPlan.parse(text)
+        voiceTrace("goal with ${plan.parts.size} parts")
+        while (!plan.finished) {
+            guard()
+            val part = plan.current ?: break
+            val outcome = when (part.kind) {
+                TaskPlan.Kind.REPORT -> ""
+                TaskPlan.Kind.LAUNCH -> {
+                    val opened = openApp(part.target, spoken = true, beforeLaunch = guard)
+                    if (opened != null) {
+                        plan.spend("Opened $opened")
+                        conversation.remember(activePackage, Step(Kind.OPEN, text = opened))
+                        "opened $opened"
+                    } else visualTask("Open ${part.target}", choice, guard, plan = plan)
+                        ?: throw UserNotice("I couldn’t open ${part.target.take(40)}.")
+                }
+                TaskPlan.Kind.WATCH -> watchFor(part.target, part.action, choice, guard, plan)
+                TaskPlan.Kind.VISUAL -> visualTask(part.text, choice, guard, plan = plan)
+                    ?: throw UserNotice("I couldn’t see the screen to continue.")
+            }
+            plan.complete(outcome)
+        }
+        return plan.summary()
+    }
+
+    /**
+     * Watches the screen (for example a playing video) and asks a vision model whether the described moment is
+     * visible. With live video it checks the newest keyframes (a short burst) about once a second; otherwise a
+     * screenshot every few seconds. When the moment appears, performs the action. Capped by [WATCH_MILLIS].
+     */
+    private suspend fun watchFor(
+        moment: String, action: String, guard: () -> Unit, plan: TaskPlan?,
+        shows: suspend (List<String>) -> Boolean, other: suspend (String) -> String?
+    ): String {
+        val deadline = SystemClock.elapsedRealtime() + WATCH_MILLIS
+        var checks = 0
+        var since = 0L
+        overlay.busy("Watching…", ::stop)
+        while (SystemClock.elapsedRealtime() < deadline && checks < WATCH_CHECKS) {
+            guard()
+            val images = if (FrameHub.running.value) {
+                FrameHub.burst(since).also { burst -> burst.lastOrNull()?.let { since = it.capturedNanos } }.map { it.jpeg }
+            } else listOfNotNull(runCatching { visualFrame(readScreen().view) }.getOrNull()?.jpeg)
+            if (images.isNotEmpty()) {
+                checks++
+                if (shows(images)) {
+                    voiceTrace("watched moment found after $checks checks")
+                    guard()
+                    val done = when {
+                        action.startsWith("pause") || action.startsWith("stop") -> {
+                            pauseMedia()
+                            "paused at “${moment.take(60)}”"
+                        }
+                        action.startsWith("mute") -> {
+                            muteMedia()
+                            "muted at “${moment.take(60)}”"
+                        }
+                        action.contains("screenshot") -> screenshot(guard).let { "took a screenshot at “${moment.take(60)}”" }
+                        else -> other(action) ?: "found “${moment.take(60)}”"
+                    }
+                    plan?.spend("Watched until ${moment.take(60)}")
+                    return done
+                }
+            }
+            delay(if (FrameHub.running.value) WATCH_LIVE_INTERVAL else WATCH_INTERVAL)
+        }
+        throw UserNotice("I didn’t see “${moment.take(60)}” in time.")
+    }
+
+    private suspend fun watchFor(moment: String, action: String, choice: GeminiVision, guard: () -> Unit, plan: TaskPlan? = null): String {
+        val app = application as Skytaps
+        val model = app.planner.visionModel.value.ifBlank { choice.model ?: GeminiVision.FLASH.model!! }
+        return watchFor(moment, action, guard, plan, { app.gemini.frameShows(model, moment, it.last()) }) {
+            visualTask("$it now", choice, guard, plan = plan)
+        }
+    }
+
+    /** Watch for the Custom (OpenAI-compatible) provider. */
+    internal suspend fun watchWithAgent(moment: String, then: String, guard: () -> Unit, plan: TaskPlan): String =
+        watchFor(moment, then.lowercase(), guard, plan, { agentShows(moment, it) }) { null }
+
+    private fun mediaKey(code: Int) {
+        val audio = getSystemService(android.media.AudioManager::class.java)
+        audio.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code))
+        audio.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, code))
+    }
+    private fun pauseMedia() = mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PAUSE)
+    private fun muteMedia() = getSystemService(android.media.AudioManager::class.java).adjustStreamVolume(
+        android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_MUTE, 0)
+
+    private suspend fun visualTask(
+        goal: String, choice: GeminiVision, guard: () -> Unit, budget: Int = STEP_BUDGET, plan: TaskPlan? = null
+    ): String? {
         if (goal.length > 600 || choice.model == null) return null
-        val history = conversation.history(activePackage).toMutableList()
+        // Within a goal, the history is the whole task's, so progress survives app switches.
+        val history = plan?.history ?: conversation.history(activePackage).toMutableList()
+        val limit = plan?.remainingSteps ?: budget
         var acted = false
         var waits = 0
         visualPlanning = true
         try {
-            repeat(budget) { index ->
+            repeat(limit) { index ->
                 guard()
                 if (planner.visualModel() != choice) throw UserNotice("Visual planning stopped.")
                 val page = readScreen().view
@@ -426,13 +722,18 @@ class PhoneService : AccessibilityService() {
                 guard()
                 overlay.busy("Checking the screen…", ::stop)
                 voiceTrace("visual planning step $index")
-                val response = (application as Skytaps).gemini.visualStep(choice, goal, history, frame.jpeg)
+                val app = application as Skytaps
+                // The model sees the current part, the whole request and facts the user asked Nimbus to keep.
+                val context = listOfNotNull(plan?.context()) + app.memory.facts(goal) + app.memory.recent.recent()
+                val response = app.gemini.visualStep(choice, goal, history.takeLast(25), frame.jpeg,
+                    context, app.planner.visionModel.value)
                 guard()
                 checkScreen(page)
                 val action = computerStep(response, page, frame.viewport)
                 if (action.kind == Kind.DONE) {
-                    if (!acted) throw UserNotice("I couldn’t verify a phone action.")
-                    return "Done."
+                    // Inside a longer task a part can already be satisfied by the current screen.
+                    if (!acted && plan == null) throw UserNotice("I couldn’t verify a phone action.")
+                    return if (plan == null) "Done." else goal.take(80)
                 }
                 if (action.kind == Kind.WAIT && ++waits > 2) throw UserNotice("The page is still loading.")
                 val next = act(page, action, guard)
@@ -441,9 +742,9 @@ class PhoneService : AccessibilityService() {
                     conversation.remember(next.app, action, page)
                     if (action.kind == Kind.TAP) conversation.picked(page, action.target, next)
                 }
-                history.add(page.describe(action))
+                if (plan != null) plan.spend(page.describe(action)) else history.add(page.describe(action))
             }
-            throw UserNotice("I paused after eight steps.")
+            throw UserNotice("I paused after $limit steps.")
         } finally {
             visualPlanning = false
         }
@@ -468,7 +769,7 @@ class PhoneService : AccessibilityService() {
         // A fast tool call can arrive just before the corresponding input transcript.
         // It must still have a spoken turn before receiving any controls.
         if ((!turn.active || !nextUtterance) && !touched && action in setOf("observe", "launch", "back", "home",
-                "recents", "new_tab", "up", "down", "scroll_until", "notifications", "quick_settings", "close_shade")) {
+                "recents", "new_tab", "up", "down", "scroll_until", "notifications", "quick_settings", "close_shade", "confirm", "watch")) {
             withTimeoutOrNull(950) { while ((!turn.active || !nextUtterance) && live && !touched) delay(25) }
         }
         val epoch = turn.epoch
@@ -496,6 +797,27 @@ class PhoneService : AccessibilityService() {
                     }
                     voiceTrace("tool reused direct task")
                     return@withLock turn.finish(localResult.toString(), epoch, directKind)
+                }
+                if (action == "watch") {
+                    val moment = (arguments.opt("text") as? String)?.trim().orEmpty()
+                    if (moment.isBlank() || moment.length > 300) throw UserNotice("Describe what to watch for.")
+                    if (!planner.images.value) throw UserNotice("Turn on screen images in Settings to watch the screen.")
+                    val choice = planner.visualModel().takeIf { it.model != null } ?: GeminiVision.FLASH
+                    val outcome = watchFor(moment, "pause", choice, { turn.check(epoch) })
+                    handled = true
+                    result(outcome)
+                    return@withLock turn.finish(JSONObject().put("completed", true).put("result", outcome).toString(), epoch)
+                }
+                if (action == "confirm") {
+                    val pending = voiceApproval?.takeUnless { it.expired }
+                        ?: return@withLock JSONObject().put("error", "Nothing is waiting for confirmation.").toString()
+                    if (!spokeSinceQuestion) return@withLock JSONObject()
+                        .put("error", "Wait for the user to answer the question out loud.").toString()
+                    val summary = performApproved(pending) { turn.check(epoch) }
+                    handled = true
+                    result(summary)
+                    return@withLock turn.finish(JSONObject().put("completed", true).put("result", summary).toString(),
+                        epoch, pending.step.kind)
                 }
                 if (action == "launch" && !turn.hasActed && launchSpeech.isNotBlank() &&
                     (!arguments.has("sensitive") || arguments.opt("sensitive") == false) && arguments.opt("text") is String) {
@@ -574,6 +896,9 @@ class PhoneService : AccessibilityService() {
                 voiceTrace("tool verified ${step.kind}")
                 if (step.kind != Kind.WAIT) result(verifiedAction(step))
                 observation
+            } catch (needed: VoiceApprovalNeeded) {
+                if (epoch == turn.epoch) turn.finish(approvalResult(needed).toString(), epoch) else
+                    JSONObject().put("stopped", true).put("error", "Task stopped.").toString()
             } catch (cancelled: CancellationException) {
                 if (live && epoch == turn.epoch && !confirmingPhoto) interruptTools()
                 throw cancelled
@@ -602,6 +927,12 @@ class PhoneService : AccessibilityService() {
     private suspend fun reviewPhoto(guard: () -> Unit): String {
         guard()
         if (!photos.hasRecent()) throw UserNotice("There’s no verified photo from this session to delete.")
+        // Hands-free: the spoken request to delete this session's own photo is the approval.
+        if (live) {
+            val outcome = photos.deleteRecent(guard)
+            conversation.remember(activePackage, Step(Kind.DELETE_CAPTURE))
+            return outcome
+        }
         val pending = CompletableDeferred<Boolean>()
         confirmingPhoto = true
         review = pending
@@ -609,7 +940,12 @@ class PhoneService : AccessibilityService() {
         try {
             overlay.review("Delete the photo I just took?", null, { pending.complete(true) },
                 { pending.complete(false) }, "Delete", "Keep")
-            val approved = withTimeoutOrNull(45_000) { pending.await() } == true
+            val spoken = askByVoice("Delete the photo I just took?", pending)
+            val approved = try {
+                withTimeoutOrNull(45_000) { pending.await() } == true
+            } finally {
+                spoken.cancel()
+            }
             guard()
             if (!approved) return "Photo kept."
             val outcome = photos.deleteRecent(guard)
@@ -771,6 +1107,11 @@ class PhoneService : AccessibilityService() {
         if (provider == Provider.LOCAL || steps?.singleOrNull()?.kind in deviceKinds ||
             provider == Provider.GEMINI && steps?.isDirectSequence() == true)
             return executeLocal(steps ?: throw noMatch(goal))
+        // Custom (OpenAI-compatible) provider: one generic observe-reason-act loop for everything else.
+        if (provider == Provider.COMPAT) {
+            if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) throw UserNotice("Unlock your phone first.")
+            return agentTurn(goal, {})
+        }
         if (steps != null && steps.isBrowserTask() && isChrome(activePackage))
             return executeLocal(steps)
         val local = steps?.singleOrNull()
@@ -786,12 +1127,13 @@ class PhoneService : AccessibilityService() {
         }
         val history = conversation.history(activePackage).toMutableList()
         var acted = false
-        repeat(8) { index ->
+        repeat(STEP_BUDGET) { index ->
             val before = readScreen().view
             val direct = if (index == 0 && local != null) localTarget(local, before) else null
             val step = direct ?: run {
-                overlay.busy("Thinking · Step ${index + 1} of 8", ::stop)
-                decodeStep(planner.plan(provider, planRequest(goal, before, history)), before)
+                overlay.busy("Thinking · Step ${index + 1} of $STEP_BUDGET", ::stop)
+                val dialogue = (application as Skytaps).memory.recent.recent()
+                decodeStep(planner.plan(provider, planRequest(goal, before, history, dialogue)), before)
             }
             currentCoroutineContext().ensureActive()
             if (step.kind == Kind.STOP) return step.text
@@ -808,7 +1150,7 @@ class PhoneService : AccessibilityService() {
             if (direct != null) return "Done."
             history.add(before.describe(step))
         }
-        return "Stopped after eight steps. Check the screen before continuing."
+        return "Stopped after $STEP_BUDGET steps. Check the screen before continuing."
     }
 
     internal class ChangedTarget(val screen: Screen) : Exception()
@@ -832,11 +1174,28 @@ class PhoneService : AccessibilityService() {
         val message = if (decision == Decision.REVIEW && geminiLive) chatApproval.action(before, step) else null
         val preapproved = message != null && chatApproval.canSkip(message)
         when (decision) {
-            Decision.BLOCK -> throw UserNotice("Please handle credentials and permissions yourself.")
+            Decision.BLOCK -> throw UserNotice("Please handle passwords and sign-in codes yourself.")
             Decision.REVIEW -> if (preapproved) {
                 overlay.busy(if (message.send) "Sending to ${message.chat.name}…" else "Entering text…", ::stop, bounds)
                 overlay.point(bounds, step.kind)
                 delay(160)
+            } else if (approvedStep?.let { it.step == step && it.matches(before) } == true) {
+                // The user said yes to exactly this action on this screen.
+                overlay.busy("Working…", ::stop, bounds)
+                overlay.point(bounds, step.kind)
+                delay(160)
+            } else if (live) {
+                // Hands-free: ask by voice instead of waiting for a tap on Allow.
+                checkScreen(before)
+                val name = runCatching {
+                    packageManager.getApplicationLabel(packageManager.getApplicationInfo(before.app, 0))
+                }.getOrDefault(before.app)
+                val prompt = message?.prompt(name) ?: "$name · ${before.describe(step)}"
+                voiceApproval = VoiceApproval(before, step, prompt, SystemClock.elapsedRealtime() + 90_000)
+                spokeSinceQuestion = false
+                overlay.asking(prompt, bounds, ::stop)
+                overlay.point(bounds, step.kind)
+                throw VoiceApprovalNeeded(prompt)
             } else {
                 checkScreen(before)
                 val pending = CompletableDeferred<Boolean>()
@@ -849,9 +1208,12 @@ class PhoneService : AccessibilityService() {
                 voiceTrace("review ${step.kind} recognizedChat=${message != null}")
                 overlay.review(prompt, bounds, { pending.complete(true) }, ::stop)
                 overlay.point(bounds, step.kind)
+                // Hands-free: the question is also asked out loud and a spoken yes or no answers it.
+                val spoken = askByVoice(prompt, pending)
                 try {
                     if (!pending.await()) throw UserNotice("That action was cancelled.")
                 } finally {
+                    spoken.cancel()
                     if (review === pending) {
                         review = null
                         reviewPackage = null
@@ -894,7 +1256,9 @@ class PhoneService : AccessibilityService() {
                 throw UserNotice("Chat access ended. Please ask again.")
             if (message.send) chatApproval.endTurn()
         }
-        ignoreOwnEventsUntil = SystemClock.uptimeMillis() + 760
+        // Our own gestures produce click and scroll events; don't mistake them for the user taking over.
+        FrameHub.markInput()
+        ignoreOwnEventsUntil = SystemClock.uptimeMillis() + if (step.kind == Kind.DRAG || step.kind == Kind.LONG_PRESS) 2_800 else 760
         when (step.kind) {
             Kind.HOME, Kind.BACK, Kind.RECENTS -> navigate(step.kind)
             Kind.OPEN -> if (openApp(step.text, spoken = live) { checkTurn(); checkScreen(before) } == null)
@@ -933,13 +1297,25 @@ class PhoneService : AccessibilityService() {
             Kind.RECENTS -> GLOBAL_ACTION_RECENTS
             else -> error("Unsupported navigation")
         }
+        FrameHub.markInput()
         if (!performGlobalAction(action)) throw UserNotice("Navigation is unavailable.")
     }
 
-    private fun perform(node: AccessibilityNodeInfo, step: Step) {
+    private suspend fun perform(node: AccessibilityNodeInfo, step: Step) {
         val result = when (step.kind) {
             Kind.TAP -> node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            Kind.LONG_PRESS -> node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
+            Kind.LONG_PRESS -> {
+                val point = step.points()?.takeIf { it.size == 2 }
+                if (point == null && node.isLongClickable) node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
+                else {
+                    val box = Rect().also(node::getBoundsInScreen)
+                    longPressAt((point?.get(0) ?: box.centerX()).toFloat(), (point?.get(1) ?: box.centerY()).toFloat())
+                }
+            }
+            Kind.DRAG -> step.points()?.takeIf { it.size == 4 }?.let { (x1, y1, x2, y2) ->
+                dragGesture(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat())
+            } ?: false
+            Kind.CUSTOM_ACTION -> performCustomAction(node, step.text)
             Kind.DOWN -> node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
             Kind.UP -> node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
             Kind.TYPE -> node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
@@ -1005,4 +1381,37 @@ class PhoneService : AccessibilityService() {
         }
         throw UserNotice("Couldn’t verify that ${app.label} opened.")
     }
+}
+
+private suspend fun AccessibilityService.dispatchStroke(stroke: GestureDescription.StrokeDescription): Boolean =
+    suspendCancellableCoroutine { done ->
+        val callback = object : AccessibilityService.GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription) { if (done.isActive) done.resume(true) }
+            override fun onCancelled(gestureDescription: GestureDescription) { if (done.isActive) done.resume(false) }
+        }
+        if (!dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), callback, null) && done.isActive)
+            done.resume(false)
+    }
+
+private fun line(x1: Float, y1: Float, x2: Float, y2: Float) = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
+
+/** A short tap at a screen point (vision fallback when no labelled control is there). */
+internal suspend fun AccessibilityService.tapAt(x: Float, y: Float): Boolean =
+    dispatchStroke(GestureDescription.StrokeDescription(line(x, y, x, y), 0, 60))
+
+/** A swipe, used for scrolling views that expose no scroll action (Joyride-style 300 ms swipe). */
+internal suspend fun AccessibilityService.swipeGesture(x1: Float, y1: Float, x2: Float, y2: Float): Boolean =
+    dispatchStroke(GestureDescription.StrokeDescription(line(x1, y1, x2, y2), 0, 300))
+
+/** Hold at one point, for items that expose no long-click action (for example some launcher widgets). */
+internal suspend fun AccessibilityService.longPressAt(x: Float, y: Float): Boolean =
+    dispatchStroke(GestureDescription.StrokeDescription(line(x, y, x, y), 0, 900))
+
+/** Press, hold so the item lifts, move to the target, pause there and release. */
+internal suspend fun AccessibilityService.dragGesture(x1: Float, y1: Float, x2: Float, y2: Float): Boolean {
+    val hold = GestureDescription.StrokeDescription(line(x1, y1, x1, y1), 0, 700, true)
+    if (!dispatchStroke(hold)) return false
+    val move = hold.continueStroke(line(x1, y1, x2, y2), 0, 900, true)
+    if (!dispatchStroke(move)) return false
+    return dispatchStroke(move.continueStroke(line(x2, y2, x2, y2), 0, 450, false))
 }

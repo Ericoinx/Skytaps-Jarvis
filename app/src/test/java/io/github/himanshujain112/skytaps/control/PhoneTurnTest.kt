@@ -52,11 +52,11 @@ class PhoneTurnTest {
 
     @Test fun limitsApplyToTimeAndActionCount() {
         turn.begin()
-        repeat(8) { turn.consume(action(revision()), screen) }
+        repeat(PhoneService.STEP_BUDGET) { turn.consume(action(revision()), screen) }
         assertThrows(UserNotice::class.java) { turn.consume(action(revision()), screen) }
         turn.begin()
         val last = revision()
-        now += 180_001
+        now += PhoneService.TASK_MILLIS + 1
         assertThrows(UserNotice::class.java) { turn.consume(action(last), screen) }
     }
 
@@ -133,14 +133,15 @@ class PhoneTurnTest {
         assertTrue(turn.hasActed)
         assertTrue(turn.requiresObservation(action(id), screen.copy(app = "new.app")))
         assertThrows(IllegalStateException::class.java) { turn.launched(turn.epoch) }
-        repeat(7) { turn.consume(action(revision()), screen) }
+        repeat(PhoneService.STEP_BUDGET - 1) { turn.consume(action(revision()), screen) }
         assertThrows(UserNotice::class.java) { turn.consume(action(revision()), screen) }
     }
 
-    @Test fun recoveringAnObservationCannotCrossAppsOrLoopForever() {
+    @Test fun recoveringAnObservationAcrossAppsReobservesButCannotLoopForever() {
         turn.begin()
         val id = revision()
-        assertThrows(UserNotice::class.java) { turn.requiresObservation(action(id), screen.copy(app = "other")) }
+        // A multi-app task re-observes the new app instead of failing the whole request.
+        assertTrue(turn.requiresObservation(action(id), screen.copy(app = "other")))
         repeat(3) { turn.refresh(screen, turn.epoch) }
         assertThrows(UserNotice::class.java) { turn.refresh(screen, turn.epoch) }
     }

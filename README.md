@@ -89,7 +89,7 @@ Turn on **Share screen images** to see the optional visual planning choices. **L
 
 For “Open Instagram and open chat”, Skytaps asks Android to launch the installed app and checks that Instagram is in front. It then looks for the inbox. With Computer Use enabled, a missing control can trigger visual planning for the unfinished part of the request.
 
-Live uses [context compression and session resumption](https://aistudio.google.com/docs/live-api/session-management). Google may keep session context temporarily. The reconnection handle stays in memory. Pending actions are cancelled on reconnect and previous audio is never replayed. Stop, lock or pause clears the on-device conversation context.
+Live uses [context compression and session resumption](https://aistudio.google.com/docs/live-api/session-management). Google may keep session context temporarily. The reconnection handle stays in memory. Pending actions are cancelled on reconnect and previous audio is never replayed. Pause and short stops keep the conversation: Skytaps resumes the same Gemini session for up to 10 minutes and keeps recent context in memory for 15 minutes.
 
 Model availability varies by account. Checking a key does not guarantee live session access. Use personal keys only on a trusted device. Never bundle shared project keys in an APK or paste keys into issues or commits.
 
@@ -101,7 +101,7 @@ Say “Click a photo in Camera” to press a recognized photo shutter. If the sy
 
 “Slide the status bar” opens the notification panel. “Open Quick Settings” requests the tiles. Skytaps checks the Android system window before reporting that the panel opened. It does not send notification contents to the planner.
 
-For “Open camera, take a photo and then delete it”, Skytaps starts the system camera with a unique output location. It can press a recognized shutter once. Some cameras require you to take or confirm the shot. The app checks the returned JPEG, then shows **Delete** and **Keep**. Approval is on the device. Saying “yes” cannot authorize deletion. The reference expires after two minutes. If the photo changed, the screen locked or the session ended, the command stops. Skytaps never searches the gallery for the newest file. Photos are saved in `Pictures/Skytaps`.
+For “Open camera, take a photo and then delete it”, Skytaps starts the system camera with a unique output location. It can press a recognized shutter once. Some cameras require you to take or confirm the shot. The app checks the returned JPEG. In a live session the spoken request itself authorizes deleting that one photo; outside a live session it shows **Delete** and **Keep**. The reference expires after two minutes. If the photo changed, the screen locked or the session ended, the command stops. Skytaps never searches the gallery for the newest file. Photos are saved in `Pictures/Skytaps`.
 
 ## Updates
 
@@ -112,12 +112,32 @@ Enable **Auto-update** in Settings to check GitHub for a newer stable APK when H
 - **Live listening** processes nearby speech continuously after you start it. Speech can trigger actions without a wake word. GPT Realtime and Gemini Live send audio to the selected provider. Local controls process live speech on the phone. Single-command dictation uses Android’s recognizer, which may process audio online.
 - **Screen access** uses accessibility nodes. Connected tasks can share your request, app package, visible labels, control states and recent steps. Labels may include private messages. Skytaps does not upload an inventory of installed apps. Games and custom views can expose few usable controls.
 - **Share screen images** starts off. With GPT Realtime or Gemini Live active, enable it under **Settings**. During live sessions, changing images can go to the selected provider at up to one per second. Android 14 and newer capture the active window. Older supported versions capture the display and may include notifications and other apps. Images can contain private data and increase cost. Stop before opening sensitive screens.
-- **Action review** uses target labels, control metadata, surrounding text and model risk signals. Routine actions run automatically. Tap **Allow** for one reviewed action or **Stop** to cancel. Credential and system permission prompts are blocked when detected. These checks are heuristic, particularly on localized or unlabeled screens. Avoid using automation for sensitive accounts or financial transactions.
+- **Action review** uses target labels, control metadata, surrounding text and model risk signals. Routine actions, including deleting or removing things on the phone, run automatically. In live sessions serious actions (payments, messages to other people, account or security changes, permission prompts) are asked and answered by voice: say “yes”, “بله” or “آره”. Password fields and sign-in codes are blocked when detected. These checks are heuristic, particularly on localized or unlabeled screens. Avoid using automation for sensitive accounts or financial transactions.
 - **Hands-free messages** in Gemini Live work with recognizable native chat or SMS controls. Ask to send a specific message to a named recipient, or say “send it” in the open chat for the currently visible draft. A matching voice request covers one send. “Type” alone leaves a draft. Nearby speech can trigger actions, so pause in shared spaces. Unclear recipients, payments, security prompts, attachments, deletion and required Computer Use confirmations never use this shortcut.
 - **Taking over** by clicking, scrolling or editing can cancel pending work. A changed window or control invalidates a pending step. Recognition and interruption can be imperfect. Use the notification or tap Nimbus for immediate manual control.
-- **Stopping** cancels pending work. It cannot undo an action that already ran. Locking the phone, returning to Skytaps or losing the accessibility service stops the live session. Each task has a limit of eight steps and three minutes. Stop the session explicitly after a task.
+- **Stopping** cancels pending work. It cannot undo an action that already ran. Locking the phone, returning to Skytaps or losing the accessibility service stops the live session. Each task has a limit of 40 steps and ten minutes. Stop the session explicitly after a task.
 - **ChatGPT Skydive** streams screen video and microphone audio to ChatGPT only while a session runs. The screen can include private messages, passwords or notifications; stop the session before opening sensitive screens. Typing is refused in password fields and on Skytaps, permission and lock screens. Replies can be drawn or shown on screen and read aloud. The optional Phonon voice model is downloaded from Hugging Face and checksum-verified.
 - **Storage** uses Android Keystore to protect credentials and excludes them from backups. There is no persistent task history. The optional speech model is checksum-verified before installation. Skytaps uses an accessibility overlay and needs no separate draw-over-apps permission.
+
+## Erfan fork changes · تغییرات این نسخه
+
+**English.** This fork (branch `erfan-goals`) makes Skytaps fully hands-free and multilingual. See [GOALS.md](GOALS.md).
+
+- **Any language.** Nimbus replies in the language you speak (Persian included). No speech language is forced (choose one in Settings › Voice). Persian commands are recognized like English ones, and Persian app names work.
+- **Voice approvals only.** Simple phone actions (delete or remove a widget, icon, photo, clear, dismiss) run without asking. Payments, messages to other people, account or security changes and permission prompts are asked by voice and answered with “yes / بله / آره”. Nothing needs a tap.
+- **Consistent vision.** Screen images are on by default for Gemini Live, sent about once per second (refreshed every 8 s even when unchanged), and the model is told it can see the screen. Computer Use (Gemini Flash) is the default visual planner when labels are missing.
+- **Memory.** Short-term: the conversation survives pause and short stops (Gemini session resumption, recent-turn context). Long-term: say “remember that…” / “یادت باشه…”; facts and short session notes are stored only on the phone, AES-GCM encrypted with an Android Keystore key and excluded from backups. Say “forget everything” or use Settings › Memory › Clear memory.
+- **More capable control.** Long-press any item, drag items (for example a widget onto Remove), use app actions such as a launcher’s Remove, 40 steps and 10 minutes per task.
+- **Assistant entry.** Skytaps can be chosen as the default digital assistant; holding the side key starts a voice session in the selected mode. No wake word: nothing listens until you start it. After Skydive screen-share consent, Skytaps returns to its main screen.
+
+**فارسی.** این نسخه (شاخه `erfan-goals`) اسکای‌تپس را کاملاً صوتی و چندزبانه می‌کند. جزئیات در [GOALS.md](GOALS.md).
+
+- **هر زبانی.** نیمبوس به همان زبانی که صحبت می‌کنید جواب می‌دهد (از جمله فارسی). دستورهای فارسی مثل انگلیسی اجرا می‌شوند.
+- **تأیید فقط با صدا.** کارهای ساده گوشی (پاک کردن ویجت، آیکون، عکس و …) بدون سؤال انجام می‌شوند. پرداخت، ارسال پیام به دیگران، تغییرات حساب و امنیت و مجوزها با صدا پرسیده می‌شوند و با «بله» یا «آره» تأیید می‌شوند. هیچ لمسی لازم نیست.
+- **دید پایدار.** ارسال تصویر صفحه برای Gemini Live به‌صورت پیش‌فرض روشن است و مدل می‌داند که صفحه را می‌بیند. وقتی برچسب‌ها کافی نیستند Computer Use استفاده می‌شود.
+- **حافظه.** حافظه کوتاه‌مدت در توقف و ادامه حفظ می‌شود. حافظه بلندمدت فقط روی گوشی، رمزنگاری‌شده و بدون بکاپ ذخیره می‌شود. بگویید «یادت باشه …» یا «همه چیز رو فراموش کن».
+- **کنترل بیشتر.** نگه داشتن طولانی، کشیدن (drag)، اکشن‌های برنامه مثل Remove، و ۲۵ مرحله برای هر کار.
+- **دستیار پیش‌فرض.** می‌توانید اسکای‌تپس را دستیار دیجیتال پیش‌فرض کنید؛ نگه داشتن دکمه کناری جلسه صوتی را شروع می‌کند. هیچ گوش دادن دائمی یا کلمه بیدارباش وجود ندارد.
 
 ## Build and test
 

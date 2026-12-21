@@ -84,6 +84,7 @@ class CommandActivity : ComponentActivity() {
                 Provider.LOCAL -> "Try “Open Clock”, “Go back”, “Scroll down” or “Tap Alarm”."
                 Provider.OPENAI -> "Using the OpenAI API. Tasks can share visible screen labels with OpenAI."
                 Provider.GEMINI -> "Using Gemini. Tasks can share visible screen labels with Google."
+                Provider.COMPAT -> "Using your custom provider. Tasks can share screen labels and screenshots with it."
             })
             Spacer(Modifier.height(16.dp))
             OutlinedTextField(

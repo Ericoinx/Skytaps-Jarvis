@@ -36,13 +36,15 @@ class Connection(
     val images: Boolean, val shareImages: (Boolean) -> Unit,
     val key: (Provider, String) -> Unit, val busy: Boolean, val message: String?,
     val signIn: () -> Unit, val cancel: () -> Unit, val signOut: () -> Unit,
-    val disconnectPreviousLogin: (() -> Unit)?
+    val disconnectPreviousLogin: (() -> Unit)?,
+    val compat: Boolean = false
 ) {
     val provider get() = mode.provider
     val configured get() = when (provider) {
         Provider.LOCAL -> true
         Provider.OPENAI -> openAi
         Provider.GEMINI -> gemini
+        Provider.COMPAT -> compat
     }
 }
 
@@ -133,7 +135,7 @@ private fun FinishSetup(connection: Connection, finish: () -> Unit) {
                         .padding(horizontal = 24.dp).padding(bottom = 20.dp)) {
                         Text(mode.title, fontWeight = FontWeight.Bold, fontSize = 22.sp)
                         Body("API charges may apply.")
-                        ApiKey(connection)
+                        if (mode.provider == Provider.COMPAT) CompatSettings() else ApiKey(connection)
                         if (connection.busy) {
                             LinearProgressIndicator(Modifier.fillMaxWidth())
                             TextButton(onClick = dismiss) { Text("Cancel") }

@@ -73,9 +73,9 @@ class DeviceCommandsTest {
         turn.begin()
         val fresh = JSONObject(turn.refresh(screen, turn.epoch, history)).getJSONArray("recentActions")
         assertEquals("CAPTURE", fresh.getString(3))
-        repeat(8) { memory.remember("another.app", Step(Kind.DOWN)) }
-        assertEquals(6, memory.history("another.app").size)
-        now += 130_000
+        repeat(Conversation.MAX_RECENT + 5) { memory.remember("another.app", Step(Kind.DOWN)) }
+        assertEquals(Conversation.MAX_RECENT, memory.history("another.app").size)
+        now += Conversation.CONTEXT_MILLIS + 10_000
         assertTrue(memory.history("another.app").isEmpty())
     }
 }

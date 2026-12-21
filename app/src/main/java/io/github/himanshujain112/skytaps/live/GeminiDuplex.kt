@@ -54,16 +54,21 @@ internal class GeminiDuplex {
 
     companion object {
         const val URL = "wss://generativelanguage.googleapis.com/v1beta/interactions/live"
-        fun start(id: String?): String {
+        fun start(id: String?, live: LiveConfig = LiveConfig()): String {
             if (id != null) return JSONObject().put("event_type", "interaction.connect").put("id", id).toString()
             val function = JSONObject().put("type", "function").put("name", PhoneTool.NAME)
                 .put("description", PhoneTool.description).put("parameters", PhoneTool.schema())
+            val tools = JSONArray().put(function)
+            if (live.memory) tools.put(JSONObject().put("type", "function").put("name", MemoryTool.NAME)
+                .put("description", MemoryTool.description).put("parameters", MemoryTool.schema()))
+            val voice = JSONObject().put("voice", "Fola")
+            live.languageCode?.takeIf { it.isNotBlank() }?.let { voice.put("language", it) }
             val config = JSONObject().put("thinking_level", "low")
-                .put("speech_config", JSONArray().put(JSONObject().put("voice", "Fola").put("language", "en-US")))
+                .put("speech_config", JSONArray().put(voice))
                 .put("audio_config", JSONObject().put("input_stream", "audio/pcm;rate=16000"))
             return JSONObject().put("event_type", "interaction.create").put("model", "gemini-live-duplex-1")
-                .put("store", false).put("system_instruction", PhoneTool.instructions)
-                .put("generation_config", config).put("tools", JSONArray().put(function)).toString()
+                .put("store", false).put("system_instruction", live.instructions)
+                .put("generation_config", config).put("tools", tools).toString()
         }
 
         fun result(id: String, name: String, response: JSONObject): String {

@@ -8,8 +8,8 @@ import io.github.himanshujain112.skytaps.chat.UserNotice
 internal class LiveScreen(val view: Screen, val controls: List<AccessibilityNodeInfo>, val allowImage: Boolean)
 
 private val restricted = setOf(
-    "com.android.systemui", "com.android.permissioncontroller", "com.google.android.permissioncontroller",
-    "com.android.packageinstaller", "com.google.android.packageinstaller", "com.android.settings",
+    // Permission and install dialogs are readable so they can be answered by voice (see ActionPolicy).
+    "com.android.systemui", "com.android.settings",
     "com.android.vending.billing", "com.android.systemui.accessibility"
 )
 
@@ -28,12 +28,14 @@ internal fun PhoneService.readScreen(): LiveScreen {
     fun visit(node: AccessibilityNodeInfo, depth: Int): String {
         if (++count > 1200 || depth > 48) throw UserNotice("This screen is too complex. Try a simpler view.")
         if (node.isPassword) throw UserNotice("Private field detected. Continue by hand.")
-        if (node.isEditable && (node.isFocused || !node.text.isNullOrEmpty())) allowImage = false
+        // Screen images stay on for ordinary text fields so Gemini consistently sees the screen.
+        // Password fields stop reading entirely above.
         val active = node.isVisibleToUser && node.isEnabled
         val tap = active && node.isClickable
         val edit = active && node.isEditable
         val scroll = active && node.isScrollable
         val hold = active && node.isLongClickable
+        val custom = if (active) customActions(node) else emptyList()
         var label = if (node.isVisibleToUser) {
             (node.contentDescription ?: node.hintText ?: if (!node.isEditable) node.text else null)
                 ?.toString()?.trim()?.take(100).orEmpty()
@@ -45,7 +47,7 @@ internal fun PhoneService.readScreen(): LiveScreen {
             val childLabel = visit(child, depth + 1)
             if (label.isBlank() && !scroll) label = childLabel
         }
-        if (node.isVisibleToUser && (tap || edit || scroll || hold || ownLabel)) {
+        if (node.isVisibleToUser && (tap || edit || scroll || hold || ownLabel || custom.isNotEmpty())) {
             // Keep room for the parent scroll region and the app toolbar even on a long web page.
             if (items.size >= 120 || items.size >= 90 && !scroll && !edit && !tap) return label
             val rect = Rect().also(node::getBoundsInScreen)
@@ -71,7 +73,7 @@ internal fun PhoneService.readScreen(): LiveScreen {
                 }
             }.sorted().joinToString(" ") else ""
             val row = if (tap) node.collectionItemInfo?.rowIndex?.takeIf { it >= 0 } else null
-            items.add(Item(label, tap, edit, scroll, rect.flattenToString(), id, state, fieldValue, link, directions, hold, row))
+            items.add(Item(label, tap, edit, scroll, rect.flattenToString(), id, state, fieldValue, link, directions, hold, row, custom))
             controls.add(node)
         }
         return label
@@ -79,4 +81,16 @@ internal fun PhoneService.readScreen(): LiveScreen {
     visit(root, 0)
     if (items.isEmpty()) throw UserNotice("No readable controls in this app.")
     return LiveScreen(Screen(app, root.windowId, items), controls, allowImage)
+}
+
+/** App-defined accessibility actions, such as a launcher's Remove, Uninstall or Move for a widget or icon. */
+internal fun customActions(node: AccessibilityNodeInfo): List<String> = node.actionList.mapNotNull { action ->
+    val id = action.id
+    val framework = id in 0x01020000..0x0102FFFF || id in 1..0x200000 && id and (id - 1) == 0
+    action.label?.toString()?.trim()?.take(40)?.takeIf { !framework && it.isNotBlank() && it.none(Char::isISOControl) }
+}.distinct().take(8)
+
+internal fun performCustomAction(node: AccessibilityNodeInfo, label: String): Boolean {
+    val action = node.actionList.firstOrNull { it.label?.toString()?.trim()?.take(40) == label } ?: return false
+    return node.performAction(action.id)
 }

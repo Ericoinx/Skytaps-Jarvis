@@ -44,6 +44,8 @@ internal fun verifiedAction(step: Step): String = when (step.kind) {
     Kind.OPEN -> "Opened ${step.text.take(50)}."
     Kind.UP, Kind.DOWN, Kind.SCROLL_TO -> "Scrolled."
     Kind.NEW_TAB -> "New tab opened."
+    Kind.DRAG -> "Item moved."
+    Kind.CUSTOM_ACTION -> "${step.text.take(40)} done."
     else -> "Screen changed."
 }
 

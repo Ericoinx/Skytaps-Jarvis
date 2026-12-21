@@ -22,7 +22,7 @@ internal class PhoneTurn(private val clock: () -> Long) {
 
     fun begin(app: String? = null, window: Int? = null) {
         end()
-        expires = clock() + 180_000
+        expires = clock() + PhoneService.TASK_MILLIS
         if (app != null && window != null) startingWindow = app to window
     }
 
@@ -103,7 +103,7 @@ internal class PhoneTurn(private val clock: () -> Long) {
 
     fun continueFrom(screen: Screen, expected: Int, completed: Int, remaining: List<String>, history: List<String>): String {
         check(expected)
-        check(!hasActed && completed in 0..7 && remaining.isNotEmpty())
+        check(!hasActed && completed in 0 until PhoneService.STEP_BUDGET && remaining.isNotEmpty())
         count = completed
         return JSONObject(observe(screen, expected, history))
             .put("completed", false)
@@ -124,8 +124,9 @@ internal class PhoneTurn(private val clock: () -> Long) {
     fun requiresObservation(arguments: JSONObject, screen: Screen): Boolean {
         check(epoch)
         val last = snapshot
-        if (last != null && (screen.app != last.app || screen.window != last.window))
-            throw UserNotice("The active window changed. Ask again to continue.")
+        // A new app or window (for example a menu or the next app in a long task) needs fresh controls,
+        // not a restart of the whole request.
+        if (last != null && (screen.app != last.app || screen.window != last.window)) return true
         return last != screen || arguments.index("revision") != revision
     }
 
@@ -143,7 +144,7 @@ internal class PhoneTurn(private val clock: () -> Long) {
             throw UserNotice("This view changed or was already used. Observe again.")
         val step = decodeStep(arguments.toString(), last)
         if (step.kind == Kind.DONE || step.kind == Kind.STOP) throw UserNotice("Unexpected action.")
-        if (++count > 8) throw UserNotice("Eight steps reached. Wait for another command.")
+        if (++count > PhoneService.STEP_BUDGET) throw UserNotice("${PhoneService.STEP_BUDGET} steps reached. Wait for another command.")
         refreshes = 0
         return step
     }

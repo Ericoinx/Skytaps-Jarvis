@@ -16,9 +16,10 @@ class ActionPolicyTest {
         assertEquals(Decision.RUN, liveDecision(flagged, screen(button("Play video")), true))
         assertEquals(Decision.REVIEW, liveDecision(flagged, screen(button("Play video")), false))
         assertEquals(Decision.RUN, liveDecision(type.copy(sensitive = true), screen(field("Search")), true))
-        for (label in listOf("Send money", "Pay", "Delete", "Transfer", "Save changes", "Share"))
+        for (label in listOf("Send money", "Pay", "Transfer", "Share"))
             assertEquals(label, Decision.REVIEW, liveDecision(flagged, screen(button(label)), true))
-        assertEquals(Decision.BLOCK, liveDecision(flagged, screen(button("Allow")), true))
+        // Permission prompts are asked by voice rather than blocked.
+        assertEquals(Decision.REVIEW, liveDecision(flagged, screen(button("Allow")), true))
         assertEquals(Decision.BLOCK, liveDecision(flagged, screen(button("Open", "app:id/password")), true))
         assertEquals(Decision.REVIEW, liveDecision(flagged, screen(button("Play", "app:id/transfer")), true))
     }
@@ -40,11 +41,11 @@ class ActionPolicyTest {
     }
 
     @Test fun punctuationAndIdsIdentifyConsequences() {
-        for (label in listOf("SEND!", "Post…", "Share via", "Delete photo", "Pay ₹500", "Buy now",
-            "Place-order", "Check out", "Clear history", "Submit form", "Sign out", "Deactivate account")) {
+        for (label in listOf("SEND!", "Post…", "Share via", "Pay ₹500", "Buy now",
+            "Place-order", "Check out", "Sign out", "Deactivate account", "Factory reset")) {
             assertEquals(label, Decision.REVIEW, decide(tap, screen(button(label))))
         }
-        for (id in listOf("action_send", "btnDeleteForever", "payButton", "place_order")) {
+        for (id in listOf("action_send", "payButton", "place_order")) {
             assertEquals(id, Decision.REVIEW, decide(tap, screen(button("→", "app:id/$id"))))
         }
     }
@@ -70,7 +71,7 @@ class ActionPolicyTest {
     }
 
     @Test fun ambiguousActionsUseThePromptAppAndState() {
-        assertEquals(Decision.REVIEW, decide(tap, screen(button("OK"), caption("Delete all messages?"))))
+        assertEquals(Decision.REVIEW, decide(tap, screen(button("OK"), caption("Confirm payment of ₹500?"))))
         assertEquals(Decision.REVIEW, decide(tap, screen(button("Next"), app = "example.wallet")))
         assertEquals(Decision.REVIEW, decide(tap, screen(button("Privacy").copy(state = "unchecked"))))
         assertEquals(Decision.RUN, decide(tap, screen(button("Privacy"))))
@@ -81,15 +82,27 @@ class ActionPolicyTest {
             field("Enter PIN"), field("Password"), field("CVV"))) {
             assertEquals(item.label, Decision.BLOCK, decide(type, screen(item)))
         }
-        assertEquals(Decision.BLOCK, decide(tap, screen(button("Allow while using the app")), true))
-        assertEquals(Decision.BLOCK, decide(tap, screen(button("OK"), caption("Grant camera permission?"))))
+        assertEquals(Decision.REVIEW, decide(tap, screen(button("Allow while using the app")), true))
+        assertEquals(Decision.REVIEW, decide(tap, screen(button("OK"), caption("Grant camera permission?"))))
         assertEquals(Decision.BLOCK, decide(tap, screen(button("1"), caption("Enter your PIN"))))
-        assertEquals(Decision.BLOCK, decide(tap, screen(button("Yes"), app = "com.android.permissioncontroller")))
+        assertEquals(Decision.REVIEW, decide(tap, screen(button("Yes"), app = "com.android.permissioncontroller")))
     }
 
     @Test fun modelCanOnlyRaiseRisk() {
         assertEquals(Decision.REVIEW, decide(tap, screen(button("Alarm")), modelSensitive = true))
         assertEquals(Decision.REVIEW, decide(tap, screen(button("Pay")), modelSensitive = false))
-        assertEquals(Decision.BLOCK, decide(tap, screen(button("Grant permission")), modelSensitive = true))
+        assertEquals(Decision.REVIEW, decide(tap, screen(button("Grant permission")), modelSensitive = false))
+        assertEquals(Decision.BLOCK, decide(type, screen(field("Password")), modelSensitive = false))
+    }
+
+    @Test fun simpleDeviceActionsRunWithoutAsking() {
+        for (label in listOf("Delete", "Remove", "Delete photo", "Clear history", "Discard", "Uninstall", "Dismiss", "Trash"))
+            assertEquals(label, Decision.RUN, decide(tap, screen(button(label))))
+        assertEquals(Decision.RUN, decide(tap, screen(button("OK"), caption("Delete all messages?"))))
+        assertEquals(Decision.RUN, decide(Step(Kind.LONG_PRESS, 0), screen(button("Clock widget"))))
+        assertEquals(Decision.RUN, decide(Step(Kind.DRAG, 0, "1 2 3 4"), screen(button("Clock widget"))))
+        val widget = button("Clock widget").copy(actions = listOf("Remove", "Pay now"))
+        assertEquals(Decision.RUN, decide(Step(Kind.CUSTOM_ACTION, 0, "Remove"), screen(widget)))
+        assertEquals(Decision.REVIEW, decide(Step(Kind.CUSTOM_ACTION, 0, "Pay now"), screen(widget)))
     }
 }

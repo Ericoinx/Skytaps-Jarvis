@@ -18,9 +18,23 @@ import org.json.JSONObject
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 
+/** Session options. Defaults keep the original behaviour except that no speech language is forced. */
+internal data class LiveConfig(
+    val model: String = GeminiLive.DEFAULT_MODEL,
+    /** BCP-47 code such as fa-IR. Null lets Gemini follow the language the user speaks. */
+    val languageCode: String? = null,
+    val instructions: String = PhoneTool.instructions,
+    /** Declare the on-device memory tool. */
+    val memory: Boolean = false,
+    /** A recent sessionResumption handle. The first connection resumes it and falls back to a new session. */
+    val resumeHandle: String? = null,
+    val onHandle: (String?) -> Unit = {}
+)
+
 internal class GeminiLive(
     private val apiKey: String,
     private val duplex: Boolean = false,
+    private val config: LiveConfig = LiveConfig(),
     private val onFailureCode: (Int?) -> Unit = {}
 ) : RealtimeEngine {
     override suspend fun run(audio: Flow<ByteArray>, frames: Flow<String>, events: RealtimeEvents) =
@@ -38,7 +52,18 @@ internal class GeminiLive(
             val request = Request.Builder().url(if (duplex) GeminiDuplex.URL else ENDPOINT)
                 .header("X-Goog-Api-Key", apiKey).build()
             coroutineScope {
-                var connection = connect(factory, request)
+                // Resume the previous conversation after a pause or short interruption when Gemini still has it.
+                val resume = config.resumeHandle?.takeIf { !duplex && it.isNotBlank() }
+                var connection = if (resume != null) {
+                    try {
+                        connect(factory, request, resume)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: UserNotice) {
+                        config.onHandle(null)
+                        connect(factory, request)
+                    }
+                } else connect(factory, request)
                 val active = java.util.concurrent.atomic.AtomicReference<WebSocket?>(connection.first)
                 val seen = LinkedHashSet<String>()
                 try {
@@ -92,9 +117,11 @@ internal class GeminiLive(
                                             continue
                                         }
                                         packet.optJSONObject("sessionResumptionUpdate")?.let { update ->
-                                            handle = update.optString("newHandle").takeIf {
+                                            val fresh = update.optString("newHandle").takeIf {
                                                 update.optBoolean("resumable") && it.isNotBlank() && it != "null"
                                             }
+                                            handle = fresh
+                                            if (fresh != null) config.onHandle(fresh)
                                         }
                                         if (packet.has("goAway")) draining = true
                                         session.accept(packet)
@@ -139,7 +166,7 @@ internal class GeminiLive(
     // have acted on the phone, so never replay its audio or queued tools.
     private suspend fun connect(factory: WebSocket.Factory, request: Request, handle: String? = null): Pair<WebSocket, Listener> {
         for (attempt in 0..(if (handle == null) 1 else 0)) {
-            val listener = Listener(onFailureCode, handle, duplex)
+            val listener = Listener(onFailureCode, handle, duplex, config)
             val socket = factory.newWebSocket(request, listener)
             var ready = false
             try {
@@ -295,11 +322,11 @@ internal class GeminiLive(
                     ensureActive()
                     val args = call.optJSONObject("args")
                     val response = JSONObject()
-                    if (name != PhoneTool.NAME || args == null) {
+                    if (name !in setOf(PhoneTool.NAME, MemoryTool.NAME) || args == null) {
                         response.put("error", "Invalid phone call.")
                     } else {
                         try {
-                            val result = events.phone(args)
+                            val result = if (name == MemoryTool.NAME) events.memory(args) else events.phone(args)
                             response.put("result", result.toJSONObjectOrNull() ?: result)
                         } catch (_: Exception) {
                             ensureActive()
@@ -317,7 +344,8 @@ internal class GeminiLive(
     }
 
     private class Listener(
-        private val onFailureCode: (Int?) -> Unit, private val handle: String?, private val duplex: Boolean
+        private val onFailureCode: (Int?) -> Unit, private val handle: String?, private val duplex: Boolean,
+        private val config: LiveConfig
     ) : WebSocketListener() {
         var interaction: String? = null
         val messages = Channel<JSONObject>(32)
@@ -340,7 +368,7 @@ internal class GeminiLive(
         }
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            if (!webSocket.send(if (duplex) GeminiDuplex.start(handle) else setup(handle))) fail()
+            if (!webSocket.send(if (duplex) GeminiDuplex.start(handle, config) else setup(handle, config))) fail()
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
@@ -385,41 +413,49 @@ internal class GeminiLive(
         }
     }
 
-    private companion object {
-        const val ENDPOINT = "wss://generativelanguage.googleapis.com/ws/" +
+    companion object {
+        const val DEFAULT_MODEL = "models/gemini-live-1"
+        private const val ENDPOINT = "wss://generativelanguage.googleapis.com/ws/" +
             "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
-        const val KEY_ERROR = "Check your Gemini API key and access to Gemini Live."
-        const val CONNECTION_ERROR = "Gemini Live disconnected. Try again."
-        const val MAX_FRAME = 768 * 1024
-        const val MAX_MESSAGE = 256 * 1024
-        const val MAX_TEXT = 16_384
-        val recoverable = setOf(1006, 1011, 500, 502, 503, 504)
-        val exhausted = Regex("429|resource.exhausted|rate.limit|too.many.requests|quota", RegexOption.IGNORE_CASE)
-        val client = OkHttpClient.Builder()
+        private const val KEY_ERROR = "Check your Gemini API key and access to Gemini Live."
+        private const val CONNECTION_ERROR = "Gemini Live disconnected. Try again."
+        private const val MAX_FRAME = 768 * 1024
+        private const val MAX_MESSAGE = 256 * 1024
+        private const val MAX_TEXT = 16_384
+        private val recoverable = setOf(1006, 1011, 500, 502, 503, 504)
+        private val exhausted = Regex("429|resource.exhausted|rate.limit|too.many.requests|quota", RegexOption.IGNORE_CASE)
+        private val client = OkHttpClient.Builder()
             .followRedirects(false)
             .followSslRedirects(false)
             .pingInterval(15, TimeUnit.SECONDS)
             .build()
-        fun setup(handle: String?) = JSONObject().put("setup", JSONObject().apply {
-            put("model", "models/gemini-live-1")
-            put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
-                .put("speechConfig", JSONObject().put("languageCode", "en-IN")))
+        internal fun setup(handle: String?, config: LiveConfig = LiveConfig()) = JSONObject().put("setup", JSONObject().apply {
+            put("model", config.model.trim().let { if (it.startsWith("models/")) it else "models/$it" })
+            put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("AUDIO")).apply {
+                config.languageCode?.takeIf { it.isNotBlank() }?.let {
+                    put("speechConfig", JSONObject().put("languageCode", it))
+                }
+            })
             put("contextWindowCompression", JSONObject().put("slidingWindow", JSONObject()))
             put("sessionResumption", JSONObject().apply { if (handle != null) put("handle", handle) })
             put("inputAudioTranscription", JSONObject())
             put("outputAudioTranscription", JSONObject())
-            val instructions = JSONObject().put("text", PhoneTool.instructions)
+            val instructions = JSONObject().put("text", config.instructions)
             put("systemInstruction", JSONObject().put("parts", JSONArray().put(instructions)))
             val phone = JSONObject().put("name", PhoneTool.NAME).put("description", PhoneTool.description)
                 .put("parametersJsonSchema", PhoneTool.schema()).put("behavior", "BLOCKING")
-            put("tools", JSONArray().put(JSONObject().put("functionDeclarations", JSONArray().put(phone))))
+            val functions = JSONArray().put(phone)
+            if (config.memory) functions.put(JSONObject().put("name", MemoryTool.NAME)
+                .put("description", MemoryTool.description).put("parametersJsonSchema", MemoryTool.schema())
+                .put("behavior", "BLOCKING"))
+            put("tools", JSONArray().put(JSONObject().put("functionDeclarations", functions)))
         }).toString()
 
-        fun String.toJSONObjectOrNull(): JSONObject? = if (startsWith('{')) {
+        private fun String.toJSONObjectOrNull(): JSONObject? = if (startsWith('{')) {
             runCatching { JSONObject(this) }.getOrNull()
         } else null
 
-        fun WebSocket.write(frame: String) {
+        private fun WebSocket.write(frame: String) {
             if (queueSize() + frame.length > 1024 * 1024 || !send(frame))
                 throw UserNotice("Gemini Live couldn't keep up. Check your connection and try again.")
         }

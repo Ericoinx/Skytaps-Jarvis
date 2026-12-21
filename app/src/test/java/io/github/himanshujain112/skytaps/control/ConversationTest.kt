@@ -44,7 +44,7 @@ class ConversationTest {
         assertEquals(listOf(goal), memory.resolve("keep going", page.app))
         assertNull(memory.resolve("keep going", "other.app"))
         memory.remember(page.app, goal)
-        now += 121_000
+        now += Conversation.CONTEXT_MILLIS + 1_000
         assertNull(memory.resolve("keep going", page.app))
         memory.remember(page.app, Step(Kind.TYPE, text = "private draft"))
         assertFalse(memory.history(page.app).toString().contains("private draft"))
@@ -73,15 +73,16 @@ class ConversationTest {
         assertEquals(1, links.resultTarget("other", memory.choice?.position))
         assertNull(links.copy(items = links.items + home).resultTarget("other", 1))
         assertNull(links.copy(items = links.items + home.copy(label = "Sponsored")).resultTarget("first"))
-        assertNull(links.copy(items = listOf(home.copy(label = "Delete"))).resultTarget("first"))
+        assertNull(links.copy(items = listOf(home.copy(label = "Pay now"))).resultTarget("first"))
         memory.enter("other.app")
         assertNull(memory.choice)
     }
 
     @Test fun untrustedToolClaimsDoNotAuthorizeArbitraryLongPressOrNavigation() {
-        assertThrows(UserNotice::class.java) { decodeStep("""{"action":"long_press","target":0}""", page) }
+        // Holding any visible item is allowed and routine; it only opens menus.
+        assertEquals(Kind.LONG_PRESS, decodeStep("""{"action":"long_press","target":0}""", page).kind)
         val button = page.copy(items = listOf(home.copy(longClickable = true)))
-        assertEquals(Decision.REVIEW, decide(Step(Kind.LONG_PRESS, 0), button))
+        assertEquals(Decision.RUN, decide(Step(Kind.LONG_PRESS, 0), button))
         assertThrows(UserNotice::class.java) { decodeStep("""{"action":"scroll_until","text":""}""", page) }
         assertEquals(Kind.SCROLL_TO, decodeStep("""{"action":"scroll_until","text":"footer"}""", page).kind)
         assertTrue(isActionRequest("Please find the next match"))

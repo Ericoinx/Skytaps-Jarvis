@@ -77,8 +77,14 @@ class GeminiClient(context: Context) {
     suspend fun plan(body: JSONObject): String =
         geminiText(request(geminiRequest(apiKey(), body)))
 
-    internal suspend fun visualStep(model: GeminiVision, goal: String, history: List<String>, jpeg: String) =
-        request(computerRequest(apiKey(), model, goal, history, jpeg))
+    internal suspend fun visualStep(
+        model: GeminiVision, goal: String, history: List<String>, jpeg: String,
+        dialogue: List<String> = emptyList(), modelOverride: String? = null
+    ) = request(computerRequest(apiKey(), model, goal, history, jpeg, dialogue, modelOverride))
+
+    /** Asks a vision model whether a screenshot shows the described moment. Answers only yes or no. */
+    internal suspend fun frameShows(model: String, moment: String, jpeg: String): Boolean =
+        geminiText(request(frameRequest(apiKey(), model, moment, jpeg))).trim().uppercase().startsWith("YES")
 
     private suspend fun request(req: Request): JSONObject = suspendCancellableCoroutine { result ->
         val call = http.newCall(req)
@@ -134,6 +140,22 @@ internal fun geminiRequest(key: String, body: JSONObject? = null): Request {
         .put("contents", JSONArray().put(content(input).put("role", "user")))
         .put("generationConfig", config)
     return request.url("$ENDPOINT:generateContent")
+        .post(payload.toString().toRequestBody("application/json".toMediaType())).build()
+}
+
+internal fun frameRequest(key: String, model: String, moment: String, jpeg: String): Request {
+    if (key.isEmpty() || key.any { it !in '!'..'~' }) throw UserNotice("Enter a valid Gemini API key.")
+    val name = model.trim().removePrefix("models/").filter { it.isLetterOrDigit() || it in "-._" }
+    require(name.isNotEmpty() && jpeg.isNotEmpty())
+    val question = "Screenshot of a phone. Does it clearly show this: \"${moment.take(300)}\"? " +
+        "The description may be in any language. Answer with exactly YES or NO."
+    val parts = JSONArray().put(JSONObject().put("text", question))
+        .put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", jpeg)))
+    val payload = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+        .put("generationConfig", JSONObject().put("maxOutputTokens", 16)
+            .put("thinkingConfig", JSONObject().put("thinkingLevel", "LOW")))
+    return Request.Builder().header("X-goog-api-key", key)
+        .url("https://generativelanguage.googleapis.com/v1beta/models/$name:generateContent")
         .post(payload.toString().toRequestBody("application/json".toMediaType())).build()
 }
 

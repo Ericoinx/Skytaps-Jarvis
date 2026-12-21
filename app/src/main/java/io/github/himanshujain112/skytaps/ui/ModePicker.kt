@@ -67,6 +67,7 @@ private fun ModeIcon(mode: Mode, size: Dp) {
         when {
             mode == Mode.LOCAL -> Image(painterResource(R.drawable.mark), null, Modifier.requiredSize(size * 1.55f))
             mode.provider == Provider.GEMINI -> Image(painterResource(R.drawable.ic_gemini), null, Modifier.fillMaxSize())
+            mode.provider == Provider.COMPAT -> Glyph(R.drawable.ic_layers, Purple, (size.value * 0.9f).toInt())
             // OpenAI's artwork includes clear space equal to half of the artboard.
             else -> Image(painterResource(R.drawable.ic_openai), null, Modifier.requiredSize(size * 1.85f))
         }
@@ -79,6 +80,7 @@ private fun Mode.description(): String = when (this) {
     Mode.GEMINI_LIVE, Mode.REALTIME -> "Live voice, optional screen images. ${provider.title} API key required."
     Mode.GPT_LIVE -> "Live voice with a separate OpenAI planner. API charges apply."
     Mode.DUPLEX -> "Talk over Gemini’s replies. Connected time is billed."
+    Mode.COMPAT -> "Any OpenAI-compatible API: your base URL, API key and model. Voice uses the phone’s recognizer and speech."
 }
 
 @Composable

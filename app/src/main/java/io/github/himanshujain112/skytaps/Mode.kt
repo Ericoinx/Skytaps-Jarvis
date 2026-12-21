@@ -12,14 +12,16 @@ enum class Mode(
     REALTIME(OpenAiVoice.REALTIME.title, Provider.OPENAI, openAi = OpenAiVoice.REALTIME),
     LOCAL("Local controls", Provider.LOCAL),
     GPT_LIVE(OpenAiVoice.LIVE.title, Provider.OPENAI, openAi = OpenAiVoice.LIVE),
-    DUPLEX(GeminiVoice.DUPLEX.title, Provider.GEMINI, gemini = GeminiVoice.DUPLEX);
+    DUPLEX(GeminiVoice.DUPLEX.title, Provider.GEMINI, gemini = GeminiVoice.DUPLEX),
+    COMPAT("Custom (OpenAI-compatible)", Provider.COMPAT);
 
     val isBeta get() = this != SKYDIVE
-    val streamsAudio get() = this == SKYDIVE || provider.streamsAudio
+    // The Custom provider hears through the phone's speech recognizer, so it needs no offline model.
+    val streamsAudio get() = this == SKYDIVE || provider.streamsAudio || provider == Provider.COMPAT
 
     companion object {
         // Keep the experimental transports restorable without offering them to new users.
-        val available = listOf(SKYDIVE, GEMINI_LIVE, REALTIME, LOCAL)
+        val available = listOf(SKYDIVE, GEMINI_LIVE, REALTIME, LOCAL, COMPAT)
 
         // Older installs could finish setup without saving a provider.
         fun initial(saved: Mode?, setupComplete: Boolean) = saved ?: if (setupComplete) LOCAL else SKYDIVE
@@ -28,6 +30,7 @@ enum class Mode(
         fun restore(provider: String?, voice: OpenAiVoice, gemini: String?, skydive: Boolean): Mode =
             if (skydive) SKYDIVE else when (provider) {
                 Provider.OPENAI.name -> entries.first { it.openAi == voice }
+                Provider.COMPAT.name -> COMPAT
                 Provider.GEMINI.name -> when (gemini) {
                     null, GeminiVoice.LIVE.name -> GEMINI_LIVE
                     GeminiVoice.DUPLEX.name -> DUPLEX

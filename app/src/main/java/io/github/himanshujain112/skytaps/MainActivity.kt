@@ -41,6 +41,7 @@ import io.github.himanshujain112.skytaps.skydive.SkydiveSayActivity
 import io.github.himanshujain112.skytaps.skydive.SkydiveService
 import io.github.himanshujain112.skytaps.skydive.SkydiveStartActivity
 import io.github.himanshujain112.skytaps.skydive.SkydiveState
+import io.github.himanshujain112.skytaps.memory.MemoryStore
 import io.github.himanshujain112.skytaps.ui.*
 import kotlinx.coroutines.*
 
@@ -49,6 +50,20 @@ class Skytaps : Application() {
     val gemini by lazy { GeminiClient(this) }
     val planner by lazy { Planner(this) }
     val speech by lazy { OfflineSpeech(this) }
+    val memory by lazy { MemoryStore(this) }
+    val compat by lazy { io.github.himanshujain112.skytaps.compat.CompatClient(this) }
+
+    /** Gemini Live session resumption, kept in memory only so a paused or briefly stopped session
+     * continues the same conversation instead of starting cold. */
+    @Volatile var resumeHandle: String? = null
+        private set
+    @Volatile private var resumeTime = 0L
+    fun rememberHandle(handle: String?) {
+        resumeHandle = handle
+        resumeTime = android.os.SystemClock.elapsedRealtime()
+    }
+    fun freshHandle(maxAgeMillis: Long = 10 * 60_000L): String? =
+        resumeHandle?.takeIf { android.os.SystemClock.elapsedRealtime() - resumeTime < maxAgeMillis }
 }
 
 class AccountModel(application: Application) : AndroidViewModel(application) {
@@ -99,7 +114,7 @@ class AccountModel(application: Application) : AndroidViewModel(application) {
     fun key(provider: Provider, value: String) {
         if (busy) return
         login = runRequest {
-            require(provider.usesApiKey)
+            require(provider.usesApiKey && provider != Provider.COMPAT)
             if (value.isBlank() && app.planner.selected.value == provider) {
                 app.planner.shareImages(false)
             }
@@ -219,6 +234,7 @@ class MainActivity : ComponentActivity() {
         val email by account.app.chat.identity.collectAsStateWithLifecycle()
         val geminiReady by account.app.gemini.configured.collectAsStateWithLifecycle()
         val openAiReady by account.app.chat.configured.collectAsStateWithLifecycle()
+        val compatReady by account.app.compat.configured.collectAsStateWithLifecycle()
         val mode by account.app.planner.mode.collectAsStateWithLifecycle()
         val phase by SkydiveState.phaseChanges.collectAsStateWithLifecycle()
         val speak by account.app.planner.geminiSpeak.collectAsStateWithLifecycle()
@@ -230,14 +246,25 @@ class MainActivity : ComponentActivity() {
         val live by ListeningService.active.collectAsStateWithLifecycle()
         var consent by rememberSaveable { mutableStateOf(false) }
         var opening by remember { mutableStateOf(false) }
-        fun begin() {
+        fun listen(projection: Intent?) {
             try {
                 opening = true
-                ListeningService.start(this)
+                ListeningService.start(this, projection)
             } catch (_: RuntimeException) {
                 opening = false
                 Toast.makeText(this, "Couldn't start the microphone. Check permissions.", Toast.LENGTH_LONG).show()
             }
+        }
+        // Live screen video keeps Android's standard screen-share consent; declining still starts voice.
+        val capture = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { outcome ->
+            listen(if (outcome.resultCode == RESULT_OK) outcome.data else null)
+        }
+        fun begin() {
+            if (account.app.planner.wantsVideo()) try {
+                capture.launch(getSystemService(android.media.projection.MediaProjectionManager::class.java).createScreenCaptureIntent())
+                return
+            } catch (_: RuntimeException) { }
+            listen(null)
         }
         val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { begin() }
         LaunchedEffect(live, opening) {
@@ -281,7 +308,7 @@ class MainActivity : ComponentActivity() {
             speak, account.app.planner::speak, vision, account.app.planner::chooseVision,
             images, account.app.planner::shareImages, account::key,
             account.busy, account.message, account::signIn, account::cancel, account::signOut,
-            if (email != null) account::disconnectPreviousLogin else null)
+            if (email != null) account::disconnectPreviousLogin else null, compat = compatReady)
 
         fun withAccess(voice: Boolean, start: Boolean = false, action: () -> Unit) {
             when {
