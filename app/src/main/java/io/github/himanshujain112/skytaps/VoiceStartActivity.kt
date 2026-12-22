@@ -131,7 +131,7 @@ class VoiceStartActivity : Activity() {
             Provider.COMPAT -> app.compat.configured.value
         }
         return when {
-            !configured || !getSharedPreferences("setup", MODE_PRIVATE).getBoolean("complete", false) ->
+            !configured || !BuiltIn.setupComplete(getSharedPreferences("setup", MODE_PRIVATE).getBoolean("complete", false)) ->
                 "Finish setting up Skytaps first."
             !app.planner.explained() -> "Open Skytaps once to review live listening, then try again."
             else -> null

@@ -2,6 +2,7 @@ package io.github.himanshujain112.skytaps.compat
 
 import android.content.Context
 import androidx.core.content.edit
+import io.github.himanshujain112.skytaps.BuiltIn
 import io.github.himanshujain112.skytaps.chat.AccountFile
 import io.github.himanshujain112.skytaps.chat.UserNotice
 import kotlinx.coroutines.*
@@ -33,9 +34,10 @@ class CompatClient(context: Context) {
     private val lock = Mutex()
 
     private val hasKey = MutableStateFlow(false)
-    private val baseUrl = MutableStateFlow(prefs.getString("base", "").orEmpty())
+    private val hasStoredKey = MutableStateFlow(false)
+    private val baseUrl = MutableStateFlow(BuiltIn.pick(prefs.getString("base", ""), BuiltIn.customBaseUrl).orEmpty())
     val base: StateFlow<String> = baseUrl.asStateFlow()
-    private val modelId = MutableStateFlow(prefs.getString("model", "").orEmpty())
+    private val modelId = MutableStateFlow(BuiltIn.pick(prefs.getString("model", ""), BuiltIn.customModel).orEmpty())
     val model: StateFlow<String> = modelId.asStateFlow()
     private val noThinking = MutableStateFlow(prefs.getBoolean("disable-thinking", false))
     /** Optional: send chat_template_kwargs.enable_thinking=false for faster replies from reasoning models. */
@@ -50,7 +52,10 @@ class CompatClient(context: Context) {
 
     init {
         CoroutineScope(Dispatchers.IO).launch {
-            lock.withLock { hasKey.value = runCatching { readKey() }.getOrNull() != null }
+            lock.withLock {
+                hasStoredKey.value = runCatching { savedKey() }.getOrNull() != null
+                hasKey.value = hasStoredKey.value || BuiltIn.customKey.isNotBlank()
+            }
             refresh()
         }
     }
@@ -59,7 +64,10 @@ class CompatClient(context: Context) {
         ready.value = hasKey.value && baseUrl.value.isNotBlank() && modelId.value.isNotBlank()
     }
 
-    private fun readKey() = (file.read().opt("key") as? String)?.takeIf { it.isNotBlank() }
+    private fun savedKey() = (file.read().opt("key") as? String)?.takeIf { it.isNotBlank() }
+
+    /** The saved key, or the built-in one in a private build. */
+    private fun readKey() = BuiltIn.pick(savedKey(), BuiltIn.customKey)
 
     private suspend fun <T> withStorage(block: suspend () -> T): T = withContext(Dispatchers.IO) {
         lock.withLock {
@@ -84,7 +92,8 @@ class CompatClient(context: Context) {
         if (value.any { it !in '!'..'~' }) throw UserNotice("Enter a valid API key.")
         if (value.isNotEmpty()) {
             file.write(JSONObject().put("key", value))
-            if (readKey() != value) throw UserNotice("Couldn’t save the API key. Try again.")
+            if (savedKey() != value) throw UserNotice("Couldn’t save the API key. Try again.")
+            hasStoredKey.value = true
             hasKey.value = true
         }
         prefs.edit { putString("base", url); putString("model", id) }
@@ -102,11 +111,16 @@ class CompatClient(context: Context) {
 
     suspend fun forget() = withStorage {
         file.clear()
-        hasKey.value = false
+        hasStoredKey.value = false
+        hasKey.value = BuiltIn.customKey.isNotBlank()
         refresh()
     }
 
-    val keySaved get() = hasKey.value
+    /** The user saved their own key. */
+    val keySaved get() = hasStoredKey.value
+    /** A key is available: the user's or the built-in one. */
+    val keyAvailable get() = hasKey.value
+    val keyBuiltIn get() = !hasStoredKey.value && BuiltIn.customKey.isNotBlank()
 
     private suspend fun storedKey(): String = withStorage {
         readKey() ?: throw UserNotice("Add an API key for the custom provider in Settings first.")

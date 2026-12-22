@@ -8,5 +8,6 @@ local.properties
 *.iml
 .idea/
 .env
+keys.properties
 .DS_Store
 /handoff.md

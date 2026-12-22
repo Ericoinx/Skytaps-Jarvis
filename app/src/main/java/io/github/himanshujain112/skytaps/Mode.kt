@@ -24,7 +24,9 @@ enum class Mode(
         val available = listOf(SKYDIVE, GEMINI_LIVE, REALTIME, LOCAL, COMPAT)
 
         // Older installs could finish setup without saving a provider.
-        fun initial(saved: Mode?, setupComplete: Boolean) = saved ?: if (setupComplete) LOCAL else SKYDIVE
+        // A private build with a built-in Gemini key starts on Gemini Live, so no key or sign-in is needed.
+        fun initial(saved: Mode?, setupComplete: Boolean, builtInGemini: Boolean = false) =
+            saved ?: if (builtInGemini) GEMINI_LIVE else if (setupComplete) LOCAL else SKYDIVE
 
         // Retired text-only choices must never implicitly start streaming a microphone.
         fun restore(provider: String?, voice: OpenAiVoice, gemini: String?, skydive: Boolean): Mode =

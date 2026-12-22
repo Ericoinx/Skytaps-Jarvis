@@ -66,7 +66,7 @@ class Planner(private val app: Skytaps) {
                 preferences.getBoolean("skydive", false))
         } else null
         val setupComplete = app.getSharedPreferences("setup", Context.MODE_PRIVATE).getBoolean("complete", false)
-        return Mode.initial(saved, setupComplete)
+        return Mode.initial(saved, setupComplete, builtInGemini = BuiltIn.hasGemini)
     }
 
     private val currentMode = MutableStateFlow(initialMode())

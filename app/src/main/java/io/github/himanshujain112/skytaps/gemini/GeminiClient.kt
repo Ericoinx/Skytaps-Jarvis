@@ -1,6 +1,7 @@
 package io.github.himanshujain112.skytaps.gemini
 
 import android.content.Context
+import io.github.himanshujain112.skytaps.BuiltIn
 import io.github.himanshujain112.skytaps.GeminiVision
 import io.github.himanshujain112.skytaps.chat.AccountFile
 import io.github.himanshujain112.skytaps.chat.UserNotice
@@ -21,8 +22,9 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-private const val MODEL = "models/gemini-3.8-flash"
-private const val ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/$MODEL"
+private val MODEL = io.github.himanshujain112.skytaps.BuiltIn.geminiModel(
+    io.github.himanshujain112.skytaps.BuiltIn.geminiPlannerModel, "models/gemini-3.8-flash")
+private val ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/$MODEL"
 
 class GeminiClient(context: Context) {
     private val file = AccountFile(context, "gemini.bin", "skytaps.gemini.v1")
@@ -34,11 +36,16 @@ class GeminiClient(context: Context) {
 
     init {
         CoroutineScope(Dispatchers.IO).launch {
-            lock.withLock { available.value = runCatching { readKey() }.getOrNull() != null }
+            lock.withLock {
+                available.value = BuiltIn.pick(runCatching { storedKey() }.getOrNull(), BuiltIn.geminiKey) != null
+            }
         }
     }
 
-    private fun readKey() = (file.read().opt("key") as? String)?.takeIf { it.isNotBlank() }
+    private fun storedKey() = (file.read().opt("key") as? String)?.takeIf { it.isNotBlank() }
+
+    /** The saved key, or the built-in one in a private build. */
+    private fun readKey() = BuiltIn.pick(storedKey(), BuiltIn.geminiKey)
 
     private suspend fun <T> withStorage(block: suspend () -> T): T = withContext(Dispatchers.IO) {
         lock.withLock {
@@ -60,14 +67,14 @@ class GeminiClient(context: Context) {
         verifyGeminiModel(request(geminiRequest(value)))
         currentCoroutineContext().ensureActive()
         file.write(JSONObject().put("key", value))
-        if (readKey() != value) throw UserNotice("Couldn’t save the Gemini API key. Try again.")
+        if (storedKey() != value) throw UserNotice("Couldn’t save the Gemini API key. Try again.")
         available.value = true
     }
 
     suspend fun forgetKey() = withStorage {
         file.clear()
-        if (readKey() != null) throw UserNotice("Couldn’t remove the Gemini API key. Try again.")
-        available.value = false
+        if (storedKey() != null) throw UserNotice("Couldn’t remove the Gemini API key. Try again.")
+        available.value = BuiltIn.hasGemini
     }
 
     suspend fun apiKey(): String = withStorage {

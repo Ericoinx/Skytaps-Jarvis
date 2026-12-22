@@ -1,6 +1,19 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+// Optional built-in provider settings for private builds. Read from the gitignored keys.properties at the
+// repository root, or from environment variables of the same name. Absent values build as empty strings.
+val builtInProperties = Properties().apply {
+    val file = rootProject.file("keys.properties")
+    if (file.isFile) file.inputStream().use { load(it) }
+}
+fun builtIn(name: String): String {
+    val value = (builtInProperties.getProperty(name) ?: System.getenv(name) ?: "").trim()
+    return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 }
 
 android {
@@ -15,9 +28,13 @@ android {
         targetSdk = 37
         versionCode = providers.gradleProperty("versionCode").orNull?.toInt() ?: 1
         versionName = providers.gradleProperty("versionName").orNull ?: "0.1.0"
+        for (name in listOf("BUILTIN_GEMINI_KEY", "BUILTIN_CUSTOM_KEY", "BUILTIN_CUSTOM_BASE_URL",
+            "BUILTIN_CUSTOM_MODEL", "BUILTIN_GEMINI_LIVE_MODEL", "BUILTIN_GEMINI_PLANNER_MODEL")) {
+            buildConfigField("String", name, builtIn(name))
+        }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

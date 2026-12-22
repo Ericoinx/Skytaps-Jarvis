@@ -185,7 +185,10 @@ class ListeningService : Service() {
                 Provider.GEMINI -> GeminiLive(app.gemini.apiKey(), app.planner.geminiVoice.value == GeminiVoice.DUPLEX,
                     onFailureCode = { code -> voiceTrace("Gemini connection closed ${code ?: "transport"}") },
                     config = LiveConfig(
-                        model = app.planner.liveModel.value.ifBlank { GeminiLive.DEFAULT_MODEL },
+                        model = app.planner.liveModel.value.ifBlank {
+                            io.github.himanshujain112.skytaps.BuiltIn.geminiModel(
+                                io.github.himanshujain112.skytaps.BuiltIn.geminiLiveModel, GeminiLive.DEFAULT_MODEL)
+                        },
                         languageCode = app.planner.speechLanguage.value.resolve(),
                         instructions = sessionInstructions(app, memoryOn),
                         memory = memoryOn,

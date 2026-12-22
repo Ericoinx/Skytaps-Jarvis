@@ -227,7 +227,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun App() {
-        var ready by remember { mutableStateOf(prefs.getBoolean("complete", false)) }
+        var ready by remember { mutableStateOf(BuiltIn.setupComplete(prefs.getBoolean("complete", false))) }
         var mic by remember { mutableStateOf(hasMic()) }
         var disclosure by rememberSaveable { mutableStateOf(false) }
         val service by PhoneService.current.collectAsStateWithLifecycle()

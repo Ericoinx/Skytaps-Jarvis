@@ -62,7 +62,11 @@ fun CompatSettings(connection: Connection? = null) {
     OutlinedTextField(base, { base = it.take(300) }, Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true,
         label = { Text("Base URL (https://…/v1)") }, shape = RoundedCornerShape(14.dp), enabled = !busy)
     OutlinedSecureTextField(key, enabled = !busy, modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-        label = { Text(if (client.keySaved) "API key (saved, enter to replace)" else "Your API key") },
+        label = { Text(when {
+            client.keySaved -> "API key (saved, enter to replace)"
+            client.keyBuiltIn -> "API key (built-in, enter to replace)"
+            else -> "Your API key"
+        }) },
         textObfuscationMode = TextObfuscationMode.Hidden, shape = RoundedCornerShape(14.dp))
     OutlinedTextField(model, { model = it.take(160) }, Modifier.fillMaxWidth().padding(top = 6.dp), singleLine = true,
         label = { Text("Model ID") }, shape = RoundedCornerShape(14.dp), enabled = !busy)
@@ -93,7 +97,7 @@ fun CompatSettings(connection: Connection? = null) {
         modifier = Modifier.padding(vertical = 4.dp)) }
     val changed = base != savedBase || model != savedModel || key.text.isNotEmpty()
     if (changed || !ready) Primary("Save", enabled = !busy && base.isNotBlank() && model.isNotBlank() &&
-        (client.keySaved || key.text.isNotBlank()), icon = null) {
+        (client.keyAvailable || key.text.isNotBlank()), icon = null) {
         run {
             app.compat.save(base, key.text.toString(), model)
             key.edit { replace(0, length, "") }
